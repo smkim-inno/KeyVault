@@ -261,9 +261,13 @@ def main(argv=None):
     pair = commands.add_parser("pair", help="실행기 OS 저장소에 skey 등록")
     pair.add_argument("target", choices=TARGETS)
     pair.add_argument("--skey-stdin", action="store_true", help="비밀키 한 개를 파이프에서 읽기")
+    from . import service_cli
+    service_cli.add_commands(commands)
     args = parser.parse_args(argv)
     path = Path(os.environ.get("KEYVAULT_RUNNER_CONFIG", str(Path.home() / ".keyvault" / "runner.toml")))
     try:
+        if args.action not in ("pair","deploy"):
+            return service_cli.execute(args)
         if args.action == "pair":
             vault, cid, _, _ = read_config(args.target, path)
             desktop_key(args.target, vault, cid, save=True, from_pipe=args.skey_stdin)
@@ -271,7 +275,7 @@ def main(argv=None):
             return 0
         result = deploy(args.target, path)
     except DeploymentError as error:
-        print(json.dumps({"target": args.target, "result": "failed", "stage": error.stage,
+        print(json.dumps({"target": getattr(args, "target", args.action), "result": "failed", "stage": error.stage,
                           "reason": error.reason, "commit": error.commit}, ensure_ascii=False))
         return 1
     print(json.dumps(result, ensure_ascii=False))

@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% block title %}{{ title }}{% endblock %}{% block content %}
+<section class="editor"><h1>{{ title }}</h1><p class="lead">이 화면에서 한 번만 표시됩니다. 안전한 저장소에 보관하세요.</p>
+<div class="edit-card" data-once><dl>{% for label,value in values %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+{% if call_path %}<p>허용된 API 경로</p><code>GET {{ call_path }}</code><p>HTTP 인증 헤더</p><code>Authorization: Bearer &lt;cid&gt;.&lt;skey&gt;</code>{% endif %}</div>
+<p><a class="primary" href="{{ back }}">확인 완료</a></p></section>{% endblock %}

@@ -12,7 +12,7 @@
     <div class="bar-inner">
       <a class="brand" href="/"><span class="brand-mark" aria-hidden="true"><i></i></span>KeyVault</a>
       <span class="bar-divider"></span><span class="bar-label">관리 콘솔</span>
-      {% if admin %}<form method="post" action="/logout" class="session"><span>{{ admin.username }}</span>
+      {% if admin %}<nav aria-label="관리 메뉴"><a href="/">보관함</a> <a href="/audit">감사 이력</a> <a href="/account">계정</a></nav><form method="post" action="/logout" class="session"><span>{{ admin.username }}</span>
         <input type="hidden" name="csrf" value="{{ csrf }}"><button class="quiet">로그아웃</button>
       </form>{% endif %}
     </div>

@@ -1,11 +1,17 @@
 "use strict";
 
+const oneTimeValues = document.querySelector("[data-once]");
+if (oneTimeValues) {
+  window.addEventListener("pagehide", () => oneTimeValues.replaceChildren());
+  setTimeout(() => oneTimeValues.replaceChildren(), 300000);
+}
+
 const search = document.querySelector("#search");
 if (search) {
   const rows = [...document.querySelectorAll(".item")];
   search.addEventListener("input", () => {
     const term = search.value.trim().toLocaleLowerCase();
-    rows.forEach(row => { row.hidden = !(row.dataset.name + " " + row.dataset.kind).toLocaleLowerCase().includes(term); });
+    rows.forEach(row => { row.hidden = ![row.dataset.name, row.dataset.kind, row.dataset.filter].join(" ").toLocaleLowerCase().includes(term); });
     document.querySelector("#no-results").hidden = !term || rows.some(row => !row.hidden);
   });
 }
@@ -58,12 +64,12 @@ if (dialog) {
       form.hidden = true;
       errorBox.hidden = true;
       fields.replaceChildren();
-      const labels = {address:"주소", account:"계정", secret:"비밀값", notes:"메모", filename:"파일"};
+      const labels = {address:"주소", account:"계정", secret:"비밀값", notes:"메모", filename:"파일", extra:"추가 필드"};
       for (const [key, label] of Object.entries(labels)) {
         if (!data.fields[key]) continue;
         const dt = document.createElement("dt"), dd = document.createElement("dd");
         dt.textContent = label;
-        dd.textContent = data.fields[key];
+        dd.textContent = key === "extra" ? JSON.stringify(data.fields[key], null, 2) : data.fields[key];
         fields.append(dt, dd);
       }
       secret = data.fields.secret || "";

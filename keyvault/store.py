@@ -6,11 +6,14 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
+from contextvars import ContextVar
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .profile import validate_profile
+
+audit_peer = ContextVar("audit_peer", default=None)
 
 
 class Store:
@@ -77,7 +80,12 @@ class Store:
 
     @staticmethod
     def _audit(db, action, result, cid=None, alias=None):
-        db.execute("INSERT INTO audit VALUES (?,?,?,?,?)", (int(time.time()), action, cid, alias, result))
+        values = (int(time.time()), action, cid, alias, result)
+        peer = audit_peer.get()
+        if peer:
+            db.execute("INSERT INTO audit(at,action,cid,alias,result,peer) VALUES (?,?,?,?,?,?)", (*values,peer))
+        else:
+            db.execute("INSERT INTO audit(at,action,cid,alias,result) VALUES (?,?,?,?,?)", values)
 
     def put_profile(self, profile, password):
         self.check()
@@ -88,7 +96,7 @@ class Store:
         data = json.dumps({**profile, "password": password}, ensure_ascii=False).encode()
         payload = self._seal(self._cipher(), data, self._aad(alias, target))
         with closing(self._connect()) as db, db:
-            saved = db.execute("""INSERT INTO profiles VALUES (?,?,?) ON CONFLICT(alias)
+            saved = db.execute("""INSERT INTO profiles(alias,target,payload) VALUES (?,?,?) ON CONFLICT(alias)
                 DO UPDATE SET payload=excluded.payload WHERE profiles.target=excluded.target""",
                                (alias, target, payload))
             if not saved.rowcount:
@@ -123,6 +131,9 @@ class Store:
                 self._audit(db, "secret.read", "unauthorized", cid if row else None)
                 return 401, None
             if row[3] != alias:
+                if alias is None:
+                    self._audit(db, "secret.list", "ok", cid, row[3])
+                    return 200, {"items": [{"id": row[3], "alias": row[3], "type": "ssh", "name": row[3]}]}
                 self._audit(db, "secret.read", "denied", cid)
                 return 404, None
             data = json.loads(self._open(self._cipher(), row[5], self._aad(alias, row[4])))

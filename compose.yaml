@@ -3,6 +3,8 @@ services:
     extends:
       file: compose.app.yaml
       service: api
+    environment:
+      KEYVAULT_PROXY_HOST: proxy
   proxy:
     image: caddy:2-alpine
     restart: unless-stopped

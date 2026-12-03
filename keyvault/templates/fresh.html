@@ -1,0 +1,1 @@
+{% if admin and admin.unlock_until <= now %}<label>로그인 비밀번호로 재인증<input type="password" name="auth_password" autocomplete="current-password" maxlength="256" required></label>{% endif %}

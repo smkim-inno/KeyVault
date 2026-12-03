@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block title %}배포 프로필 수정{% endblock %}{% block content %}
+<section class="editor"><a class="back" href="/">← 보관함</a><h1>배포 프로필 수정</h1><p>{{ item.name }}에 저장된 SSH 비밀번호를 변경합니다. 호스트와 호스트 키는 서버 관리 명령에서 지정합니다.</p>
+<form method="post" class="edit-card stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision }}">
+<label>새 SSH 비밀번호<input name="password" type="password" autocomplete="new-password" required></label>{% include 'fresh.html' %}<button class="primary">저장</button></form>
+<details class="edit-card"><summary>배포 프로필 삭제</summary><form method="post" action="{{ url_for('delete_item',ident=item.id) }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ revision }}"><input type="hidden" name="confirm" value="delete">
+<label>삭제할 별칭 입력<input name="alias_confirm" required autocomplete="off"></label><p>연결된 키로 이 서버에 배포할 수 없게 됩니다.</p>{% include 'fresh.html' %}<button class="secondary">프로필과 연결된 키 삭제</button></form></details></section>{% endblock %}

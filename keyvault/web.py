@@ -8,10 +8,21 @@ from datetime import datetime, timezone
 
 import segno
 from cryptography.exceptions import InvalidTag
-from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, url_for
+from flask import (
+    Flask,
+    abort,
+    g,
+    jsonify,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    url_for,
+)
 
-from .web_store import TOKEN, TYPES, WebError, WebVault
-
+from .management import ManagedVault
+from .web_management import item_form, management_routes
+from .web_store import TOKEN, TYPES, WebError
 
 SESSION = "__Host-kv-session"
 GUARD = "__Host-kv-form"
@@ -21,10 +32,10 @@ BODY_LIMIT = 256 * 1024
 
 
 def create_web(store):
-    vault = WebVault(store.database, store.key_file)
+    vault = store if isinstance(store, ManagedVault) else ManagedVault(store.database, store.key_file)
     vault.migrate()
     app = Flask(__name__)
-    app.config.update(MAX_CONTENT_LENGTH=BODY_LIMIT, MAX_FORM_PARTS=16, MAX_FORM_MEMORY_SIZE=BODY_LIMIT)
+    app.config.update(MAX_CONTENT_LENGTH=BODY_LIMIT, MAX_FORM_PARTS=32, MAX_FORM_MEMORY_SIZE=BODY_LIMIT)
 
     @app.before_request
     def guard_request():
@@ -35,7 +46,7 @@ def create_web(store):
         guard = request.cookies.get(GUARD, "")
         g.guard = guard if TOKEN.fullmatch(guard) else secrets.token_urlsafe(32)
         g.csrf = hashlib.sha256(("web-form:"+g.token).encode()).hexdigest() if g.admin else g.guard
-        public = {"login", "setup", "enrollment", "qr", "index"}
+        public = {"login", "setup", "enrollment", "qr", "index", "recover", "otp_replace", "otp_qr"}
         if not g.admin and request.endpoint not in public and request.endpoint is not None:
             if request.method == "GET":
                 return redirect(url_for("login"), 303)
@@ -67,6 +78,12 @@ def create_web(store):
 
     @app.errorhandler(WebError)
     def problem(error):
+        if getattr(g, "admin", None) and error.status in (403, 404, 428):
+            try:
+                with vault.transaction() as db:
+                    vault._audit(db, "web." + (request.endpoint or "request"), "denied")
+            except (sqlite3.Error, OSError):
+                error = WebError("저장소를 열 수 없습니다. 잠시 후 다시 시도하세요.", 503)
         if request.headers.get("X-CSRF-Token"):
             return jsonify(error=str(error)), error.status
         return render_template("error.html", message=str(error)), error.status
@@ -159,29 +176,11 @@ def create_web(store):
     @app.route("/items/new", methods=["GET", "POST"])
     def new_item():
         if request.method == "POST":
-            form = request.form
-            name = form.get("name", "").strip()
-            kind = form.get("kind")
-            data = {field: form.get(field, "") for field in ("address", "account", "secret", "notes")}
-            if form.get("multiline"):
-                if data["secret"]:
-                    raise WebError("비밀값과 여러 줄의 키 중 한 곳에 입력하세요.")
-                data["secret"] = form["multiline"]
-            file = request.files.get("file")
-            if not name or len(name) > 120 or kind not in TYPES:
-                raise WebError("이름과 유형을 확인하세요.")
-            if any(len(data[field]) > 2048 for field in ("account", "address")) or len(data["notes"]) > 8192:
-                raise WebError("주소·계정은 2,048자, 메모는 8,192자까지 등록할 수 있습니다.")
-            if file and file.filename:
-                raw = file.read(131073)
-                if (not raw or len(raw) > 131072 or len(file.filename) > 255
-                        or any(ord(char) < 32 or ord(char) == 127 for char in file.filename)):
-                    raise WebError("파일 이름은 255자, 파일 크기는 1바이트~128 KiB 범위여야 합니다.")
-                data.update(filename=file.filename.replace("\\", "/").split("/")[-1],
-                            attachment=base64.b64encode(raw).decode())
-            if not data.get("attachment") and not data["secret"]:
-                raise WebError("비밀값을 입력하거나 파일을 선택하세요.")
-            ident = vault.add(g.token, name, kind, data)
+            name, kind, alias, tags, data = item_form()
+            try:
+                ident = vault.add(g.token, name, kind, data, alias, tags)
+            except sqlite3.IntegrityError:
+                raise WebError("이미 사용 중인 별칭입니다.", 409) from None
             return redirect(url_for("index")+"#item-"+ident, 303)
         return render_template("new.html")
 
@@ -205,4 +204,5 @@ def create_web(store):
                          download_name=data["filename"], mimetype="application/octet-stream",
                          as_attachment=True, etag=False)
 
+    management_routes(app, vault, signed_in)
     return app

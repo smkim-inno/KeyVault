@@ -6,5 +6,7 @@
 
 https://{$KEYVAULT_LAN_IP} {
     tls internal
-    reverse_proxy api:8080
+    reverse_proxy api:8080 {
+        header_up X-KeyVault-Peer {http.request.remote.host}
+    }
 }

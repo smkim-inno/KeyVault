@@ -1,0 +1,4 @@
+{% extends 'base.html' %}{% block title %}감사 이력{% endblock %}{% block content %}
+<section class="workspace"><h1>감사 이력</h1><div class="library scroll"><table><thead><tr><th>시각 (UTC)</th><th>작업</th><th>결과</th><th>대상</th><th>클라이언트</th><th>요청 IP</th></tr></thead><tbody>
+{% for e in events %}<tr><td>{{ e.at|utc_time }}</td><td>{{ e.action }}</td><td>{{ e.result }}</td><td>{{ e.alias or '—' }}</td><td>{{ e.cid[-8:] if e.cid else '—' }}</td><td>{{ e.peer or '—' }}</td></tr>{% endfor %}
+</tbody></table></div>{% if next_page %}<p><a class="secondary" href="?before={{ next_page }}">이전 기록</a></p>{% endif %}</section>{% endblock %}

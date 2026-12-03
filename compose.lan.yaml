@@ -1,4 +1,7 @@
 services:
+  api:
+    environment:
+      KEYVAULT_PROXY_HOST: lan-proxy
   lan-proxy:
     image: caddy:2-alpine
     restart: unless-stopped

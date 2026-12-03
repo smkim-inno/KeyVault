@@ -32,6 +32,7 @@
       {% endif %}
       <button class="primary" type="submit">{{ {'setup':'설정 계속하기','enroll':'등록하고 보관함 열기','login':'로그인'}[mode] }} <span aria-hidden="true">→</span></button>
     </form>
+    {% if mode == 'login' %}<p><a class="back" href="/recover">인증 앱을 사용할 수 없나요? 복구 코드 사용</a></p>{% endif %}
   </div>
 </section>
 {% endblock %}

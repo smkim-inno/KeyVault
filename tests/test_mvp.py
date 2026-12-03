@@ -1,0 +1,493 @@
+import base64
+import io
+import json
+import os
+import re
+import secrets
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from contextlib import closing, nullcontext
+from pathlib import Path
+from unittest.mock import Mock, patch
+from wsgiref.simple_server import make_server
+
+import paramiko
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
+from test_deploy import QuietHandler, certificate
+from werkzeug.test import Client
+from werkzeug.wrappers import Response
+
+from keyvault.api import application
+from keyvault.maintenance import maintain
+from keyvault.management import ManagedVault
+from keyvault.network import ApiAccess
+from keyvault.service_cli import login_ssh
+from keyvault.store import Store
+from keyvault.web import SESSION
+from keyvault.web_management import CHANGE
+from keyvault.web_store import WebError
+
+
+class CompatibilityTests(unittest.TestCase):
+    def test_old_encrypted_web_row_survives_upgrade(self):
+        with tempfile.TemporaryDirectory() as folder:
+            vault = ManagedVault(Path(folder) / "vault.db", Path(folder) / "master")
+            vault.initialize()
+            ident = "a" * 32
+            blob = vault._seal(vault._cipher(), b'{"secret":"fixture-v1"}', ("web:item:v1:" + ident).encode())
+            with closing(vault._connect()) as db, db:
+                db.execute(
+                    "CREATE TABLE web_items(id TEXT PRIMARY KEY,name TEXT NOT NULL,kind TEXT NOT NULL,created INTEGER NOT NULL,payload BLOB NOT NULL)"
+                )
+                db.execute("INSERT INTO web_items VALUES (?,?,?,1,?)", (ident, "Old item", "web", blob))
+            vault.migrate()
+            vault.migrate()
+            self.assertEqual(vault.items()[0]["name"], "Old item")
+            with vault.transaction() as db:
+                row = db.execute("SELECT * FROM web_items").fetchone()
+                self.assertEqual(
+                    (row["owner"], row["revision"], row["alias"], row["payload"]), (1, 1, None, blob)
+                )
+
+    def test_interactive_ssh_uses_password_or_in_memory_key(self):
+        host_key = paramiko.ECDSAKey.generate()
+        user_key = paramiko.ECDSAKey.generate()
+        pem = io.StringIO()
+        user_key.write_private_key(pem)
+
+        class Terminal(paramiko.ServerInterface):
+            def get_allowed_auths(self, username):
+                return "publickey,password"
+
+            def check_auth_password(self, username, password):
+                return (
+                    paramiko.AUTH_SUCCESSFUL
+                    if (username, password) == ("fixture", "fixture-password")
+                    else paramiko.AUTH_FAILED
+                )
+
+            def check_auth_publickey(self, username, key):
+                return (
+                    paramiko.AUTH_SUCCESSFUL
+                    if username == "fixture" and key == user_key
+                    else paramiko.AUTH_FAILED
+                )
+
+            def check_channel_request(self, kind, chanid):
+                return (
+                    paramiko.OPEN_SUCCEEDED
+                    if kind == "session"
+                    else paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
+                )
+
+            def check_channel_pty_request(self, *args):
+                return True
+
+            def check_channel_shell_request(self, channel):
+                ready.set()
+                return True
+
+        def respond():
+            conn, _ = listener.accept()
+            with paramiko.Transport(conn) as transport:
+                transport.add_server_key(host_key)
+                transport.start_server(server=Terminal())
+                channel = transport.accept(5)
+                if channel and ready.wait(5):
+                    channel.sendall(b"fixture terminal")
+                    channel.send_exit_status(0)
+                    channel.close()
+
+        for auth in (
+            {"secret": "fixture-password"},
+            {"attachment": base64.b64encode(pem.getvalue().encode()).decode()},
+        ):
+            ready = threading.Event()
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                listener.listen()
+                job = threading.Thread(target=respond, daemon=True)
+                job.start()
+                stdout = Mock(buffer=io.BytesIO())
+                data = dict(
+                    auth,
+                    account="fixture",
+                    address=f"127.0.0.1:{listener.getsockname()[1]}",
+                    extra={"host_key_sha256": host_key.fingerprint},
+                )
+                with (
+                    patch.object(sys, "stdout", stdout),
+                    patch.object(sys.stdin, "isatty", return_value=True),
+                    patch("keyvault.service_cli.terminal_input", return_value=nullcontext(lambda: None)),
+                ):
+                    self.assertEqual(login_ssh({"type": "ssh", "data": data}), 0)
+                job.join(5)
+                self.assertEqual(stdout.buffer.getvalue(), b"fixture terminal")
+
+
+class MvpFlows(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.vault = ManagedVault(self.root / "active.db", self.root / "master")
+        self.vault.initialize()
+        self.profile = {
+            "target": "dev",
+            "alias": "legacy",
+            "host": "127.0.0.1",
+            "port": 22,
+            "username": "fixture",
+            "repository": "/srv/example",
+            "branch": "main",
+            "health_url": "https://example.test/health",
+            "health_status": 200,
+            "host_key_sha256": "SHA256:" + "A" * 43,
+        }
+        self.vault.put_profile(self.profile, "fixture-profile")
+        self.legacy = self.vault.issue("legacy", None)
+        self.web = application(self.vault)
+        self.client = Client(self.web, Response)
+        self.password = "synthetic-password-only"
+        self.post("/setup", {"code": self.vault.issue_setup()})
+        setup = self.client.get("/setup/account").text
+        self.seed = base64.b32decode(re.search(r"<code>([A-Z2-7]+)</code>", setup)[1])
+        reply = self.post(
+            "/setup/account",
+            {
+                "username": "admin",
+                "password": self.password,
+                "confirm": self.password,
+                "otp": self.otp(self.seed),
+            },
+            page="/setup/account",
+        )
+        self.assertEqual(reply.status_code, 303)
+
+    @staticmethod
+    def otp(seed, now=None):
+        return TOTP(seed, 6, hashes.SHA1(), 30).generate(now or int(time.time())).decode()
+
+    def post(self, url, data, page="/"):
+        response = self.client.get(page, follow_redirects=True)
+        csrf = re.search(r'name="csrf-token" content="([^"]+)"', response.text)[1]
+        return self.client.post(url, data=data, headers={"X-CSRF-Token": csrf})
+
+    def add(self, alias="orders"):
+        response = self.post(
+            "/items/new",
+            {
+                "name": "Orders",
+                "kind": "database",
+                "alias": alias,
+                "tags": "finance",
+                "account": "dbuser",
+                "secret": "fixture-db-value",
+                "extra": '{"DB_NAME":"shop"}',
+                "file": (io.BytesIO(b"fixture-attachment"), "key.bin"),
+            },
+        )
+        self.assertEqual(response.status_code, 303)
+        return response.location.split("#item-")[1]
+
+    def issue(self, ident, **overrides):
+        form = {
+            "service": "reader",
+            "unlimited": "on",
+            "operation": secrets.token_hex(16),
+        }
+        form.update(overrides)
+        response = self.post("/items/" + ident + "/keys", form)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Cache-Control"], "no-store")
+        return tuple(
+            re.search(r"<dt>" + field + r"</dt><dd>([A-Za-z0-9_-]+)</dd>", response.text)[1]
+            for field in ("cid", "skey")
+        )
+
+    def api(self, pair, path="", **overrides):
+        return self.client.get(
+            "/api/v1/secrets" + path,
+            headers={"Authorization": "Bearer " + ".".join(pair)},
+            environ_overrides=overrides,
+        )
+
+    def unlock(self):
+        self.assertEqual(self.post("/unlock", {"password": self.password}).status_code, 204)
+
+    def test_scoped_full_lifecycle(self):
+        ident = self.add()
+        route = "/items/" + ident
+        self.assertEqual(self.client.get(route + "/keys").status_code, 200)
+        self.assertEqual(self.post(route + "/keys", {}).status_code, 428)
+        self.unlock()
+        pair = self.issue(ident, network="127.0.0.1/32")
+        other = self.issue(ident)
+        self.assertEqual(
+            self.api(
+                pair,
+                "/orders",
+                REMOTE_ADDR="192.0.2.1",
+                HTTP_X_KEYVAULT_PEER="127.0.0.1",
+            ).status_code,
+            403,
+        )
+
+        def scoped(path=""):
+            return self.api(pair, path, REMOTE_ADDR="127.0.0.1")
+
+        self.assertEqual(scoped().json["items"][0]["id"], ident)
+        self.assertNotIn("fixture-db-value", scoped().text)
+        self.assertEqual(scoped("/orders").json["data"]["secret"], "fixture-db-value")
+        self.assertEqual(scoped("/legacy").status_code, 404)
+        self.assertEqual(self.api((pair[0], other[1]), "/orders").status_code, 401)
+        self.assertEqual(self.api(self.legacy, "/legacy").json["data"]["password"], "fixture-profile")
+        self.assertEqual(self.api(self.legacy, "/orders").status_code, 404)
+        form = {
+            "name": "Updated",
+            "kind": "database",
+            "revision": "1",
+            "alias": "orders-v2",
+            "tags": "db",
+            "notes": "new memo",
+        }
+        self.assertEqual(self.post(route + "/edit", form).status_code, 303)
+        self.assertEqual(self.post(route + "/edit", form).status_code, 409)
+        data = scoped("/orders-v2").json["data"]
+        self.assertEqual(data["secret"], "fixture-db-value")
+        self.assertEqual(base64.b64decode(data["attachment"]), b"fixture-attachment")
+        self.assertEqual(scoped("/orders").status_code, 404)
+        rotated = self.issue(ident, replace=other[0])
+        self.assertEqual(self.api(other, "/" + ident).status_code, 401)
+        self.assertEqual(self.api(rotated, "/" + ident).status_code, 200)
+        with self.vault.transaction() as db:
+            db.execute(
+                "UPDATE service_keys SET expires=? WHERE cid=?",
+                (int(time.time()), rotated[0]),
+            )
+        self.assertEqual(self.api(rotated, "/" + ident).status_code, 401)
+        self.assertEqual(
+            self.post(route + "/keys", {"action": "revoke", "cid": pair[0]}).status_code,
+            303,
+        )
+        self.assertEqual(scoped("/" + ident).status_code, 401)
+        last = self.issue(ident)
+        self.assertEqual(
+            self.post(route + "/delete", {"revision": "2", "confirm": "delete"}).status_code,
+            303,
+        )
+        self.assertEqual(self.api(last, "/" + ident).status_code, 401)
+        log = self.client.get("/audit")
+        self.assertIn("web.item.delete", log.text)
+        self.assertNotIn("fixture-db-value", log.text)
+        self.assertNotIn(pair[1], log.text)
+        self.assertNotIn(pair[1].encode(), self.vault.database.read_bytes())
+        self.assertEqual(self.client.post("/api/v1/secrets/legacy").status_code, 405)
+
+    def test_recovery_password_and_sessions(self):
+        self.unlock()
+        old_session = self.client.get_cookie(SESSION).value
+        previous = re.search(r'name="previous" value="([^"]+)"', self.client.get("/account").text)[1]
+        form = {"action": "codes", "previous": previous}
+        response = self.post("/account", form)
+        self.assertEqual(self.post("/account", form).status_code, 409)
+        codes = re.findall(r"<dd>([0-9a-f]{20})</dd>", response.text)
+        self.assertEqual(len(codes), 8)
+        self.assertNotIn(codes[0].encode(), self.vault.database.read_bytes())
+        self.post("/logout", {})
+        recovery = {"username": "admin", "password": self.password, "code": codes[0]}
+        self.assertEqual(self.post("/recover", recovery).status_code, 303)
+        self.assertEqual(self.post("/recover", recovery).status_code, 403)
+        self.assertEqual(self.client.get("/items/new").status_code, 303)
+        response = self.client.get("/account/otp")
+        seed = base64.b32decode(re.search(r"<code>([A-Z2-7]+)</code>", response.text)[1])
+        self.assertNotEqual(seed, self.seed)
+        self.assertEqual(self.client.get("/account/otp/qr").mimetype, "image/png")
+        saved = self.post("/account/otp", {"otp": self.otp(seed)}, page="/account/otp")
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(len(re.findall(r"<dd>([0-9a-f]{20})</dd>", saved.text)), 8)
+        self.assertIsNone(self.client.get_cookie(CHANGE))
+        self.assertIsNone(self.vault.session(old_session))
+        self.unlock()
+        after = self.client.get_cookie(SESSION).value
+        new_pw = self.password + "-changed"
+        self.assertEqual(
+            self.post(
+                "/account",
+                {"action": "password", "new_password": new_pw, "confirm": new_pw},
+            ).status_code,
+            303,
+        )
+        self.assertIsNone(self.vault.session(after))
+        self.post("/logout", {})
+        now = int(time.time()) + 90
+        with patch("keyvault.web_store.time.time", return_value=now):
+            login = {
+                "username": "admin",
+                "password": new_pw,
+                "otp": self.otp(seed, now),
+            }
+            self.assertEqual(
+                self.post("/login", dict(login, password=self.password)).status_code,
+                403,
+            )
+            self.assertEqual(self.post("/login", login).status_code, 303)
+
+    def test_host_password_reset_and_profile_management(self):
+        self.unlock()
+        session = self.client.get_cookie(SESSION).value
+        route = "/items/profile-legacy"
+
+        def revision():
+            return re.search(
+                r'name="revision" value="([^"]+)"',
+                self.client.get(route + "/edit").text,
+            )[1]
+
+        previous = revision()
+        status = self.post(route + "/edit", {"revision": previous, "password": "new-fixture"}).status_code
+        self.assertEqual(status, 303)
+        self.assertNotEqual(previous, revision())
+        self.assertEqual(self.api(self.legacy, "/legacy").json["data"]["password"], "new-fixture")
+        pair = self.issue("profile-legacy")
+        data = {"revision": revision(), "confirm": "delete", "alias_confirm": "wrong"}
+        self.assertEqual(self.post(route + "/delete", data).status_code, 400)
+        self.assertEqual(
+            self.post(route + "/delete", dict(data, alias_confirm="legacy")).status_code,
+            303,
+        )
+        for expired in (pair, self.legacy):
+            self.assertEqual(self.api(expired, "/legacy").status_code, 401)
+        now = int(time.time()) + 90
+        new_password = self.password + "-from-host"
+        with patch("keyvault.management.time.time", return_value=now):
+            with self.assertRaises(WebError):
+                self.vault.reset_password_at_host(new_password, "x")
+            self.assertIsNotNone(self.vault.session(session))
+            self.vault.reset_password_at_host(new_password, self.otp(self.seed, now))
+            self.assertIsNone(self.vault.session(session))
+            with self.assertRaises(WebError):
+                self.vault.reset_password_at_host(new_password, self.otp(self.seed, now))
+        with patch("keyvault.web_store.time.time", return_value=now + 60):
+            self.assertTrue(self.vault.login("admin", new_password, self.otp(self.seed, now + 60)))
+
+    def test_backup_restore_and_rotate_synthetic_snapshot(self):
+        ident = self.add()
+        self.unlock()
+        pair = self.issue(ident)
+
+        def paths(name):
+            directory = self.root / name
+            (directory / "db").mkdir(parents=True)
+            (directory / "key").mkdir()
+            return directory / "db" / "vault.db", directory / "key" / "master.key"
+
+        backup = paths("backup")
+        report = maintain("backup", self.vault, *backup)
+        self.assertEqual(report["key_generation"], 1)
+        with self.assertRaises(ValueError):
+            maintain("backup", self.vault, *backup)
+        restored = paths("restored")
+        maintain("restore", Store(*backup), *restored)
+        restored_vault = ManagedVault(*restored)
+        self.assertIsNone(restored_vault.session(self.client.get_cookie(SESSION).value))
+        self.assertEqual(restored_vault.program_read(*pair, ident, None)[0], 401)
+        self.assertEqual(restored_vault.read(*self.legacy, "legacy")[0], 401)
+        login_time = int(time.time()) + 60
+        with patch("keyvault.web_store.time.time", return_value=login_time):
+            restored_session = restored_vault.login("admin", self.password, self.otp(self.seed, login_time))
+            restored_vault.unlock(restored_session, self.password)
+            self.assertEqual(
+                restored_vault.reveal(restored_session, ident)[0]["secret"],
+                "fixture-db-value",
+            )
+        rotated = paths("rotated")
+        self.assertEqual(maintain("rotate-key", self.vault, *rotated)["key_generation"], 2)
+        self.assertNotEqual(rotated[1].read_bytes(), self.vault.key_file.read_bytes())
+        self.assertEqual(
+            ManagedVault(*rotated).program_read(*pair, ident, None)[1]["data"]["secret"],
+            "fixture-db-value",
+        )
+        self.assertEqual(self.vault.program_read(*pair, ident, None)[0], 200)
+        with closing(sqlite3.connect(backup[0])) as db, db:
+            db.execute("UPDATE web_items SET name='tampered'")
+        bad = paths("bad")
+        with self.assertRaises(ValueError):
+            maintain("restore", Store(*backup), *bad)
+        self.assertFalse(any(path.exists() for path in bad))
+
+    def test_cli_reads_real_https_and_limits_child_env(self):
+        ident = self.add()
+        self.unlock()
+        cid, skey = self.issue(ident)
+        ca, ctx = certificate(self.root)
+        server = make_server("127.0.0.1", 0, self.web, handler_class=QuietHandler)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        env = dict(
+            os.environ,
+            KEYVAULT_URL=f"https://127.0.0.1:{server.server_port}",
+            KEYVAULT_CID=cid,
+            KEYVAULT_SKEY=skey,
+            KEYVAULT_CA_FILE=str(ca),
+            KEYVAULT_SERVICE_CONFIG=str(self.root / "unused"),
+        )
+
+        def cli(*args):
+            return subprocess.run(
+                [sys.executable, "-m", "keyvault.deploy", *args],
+                env=env,
+                capture_output=True,
+                check=False,
+                text=True,
+                timeout=15,
+            )
+
+        self.assertEqual(json.loads(cli("list").stdout)["items"][0]["alias"], "orders")
+        self.assertNotIn("fixture-db-value", cli("get", "orders").stdout)
+        self.assertEqual(
+            json.loads(cli("get", ident, "--reveal").stdout)["data"]["account"],
+            "dbuser",
+        )
+        result = cli(
+            "run",
+            "--env",
+            "DB_NAME=extra.DB_NAME",
+            ident,
+            "--",
+            sys.executable,
+            "-c",
+            "import os,sys;sys.exit(0 if os.environ['DB_NAME']=='shop' and 'KEYVAULT_SKEY' not in os.environ else 3)",
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertEqual(cli("get", "legacy", "--reveal").returncode, 1)
+
+    def test_proxy_trust_and_rate_window(self):
+        with patch.dict(os.environ, KEYVAULT_PROXY_HOST="proxy"):
+            rules = ApiAccess()
+        with patch(
+            "keyvault.network.socket.getaddrinfo",
+            return_value=[(0, 0, 0, "", ("10.0.0.2", 0))],
+        ):
+            self.assertEqual(
+                str(rules.peer({"REMOTE_ADDR": "10.0.0.2", "HTTP_X_KEYVAULT_PEER": "192.0.2.1"})),
+                "192.0.2.1",
+            )
+            self.assertEqual(
+                str(rules.peer({"REMOTE_ADDR": "10.0.0.3", "HTTP_X_KEYVAULT_PEER": "192.0.2.1"})),
+                "10.0.0.3",
+            )
+        with patch("keyvault.network.time.monotonic", return_value=100):
+            self.assertTrue(all(rules.allowed("peer") for _ in range(120)))
+            self.assertFalse(rules.allowed("peer"))
+        with patch("keyvault.network.time.monotonic", return_value=160):
+            self.assertTrue(rules.allowed("peer"))

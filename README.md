@@ -17,9 +17,75 @@ KeyVault의 HTTPS 기본 주소(`/`)에서 관리 화면을 연다. 상태 점�
 1. 최초 한 번, 서버에 SSH로 접속하고 설치 디렉터리에서 `docker compose run --rm --no-deps admin web-setup`을 실행한다. 개인 터미널에 표시된 일회용 코드를 관리 화면에 입력한다. 코드는 15분간 유효하며 새로 발급하면 이전 설정은 종료된다.
 2. 관리자 아이디와 12자 이상의 비밀번호를 정한다. 인증 앱에서 QR을 스캔하거나 수동 키를 입력한 뒤 6자리 코드로 계정을 활성화한다. 이후에는 아이디·비밀번호·인증 앱 코드로 로그인한다.
 3. **인증정보 등록**에서 이름, 유형과 비밀값 또는 파일을 저장한다. 키 파일은 최대 128 KiB다. 주소·계정·메모·비밀값·파일은 암호화하며 목록에는 이름·유형·등록일만 표시한다.
-4. 항목의 **열람**을 누르고 로그인 비밀번호를 다시 입력한다. 같은 세션에서 5분간 원문 열람·복사와 파일 다운로드가 가능하다. 기존 서버 배포 프로필도 열람할 수 있다. 새 웹 항목은 개인 보관함에 저장되며 배포용 API 키의 조회 권한은 해당 키에 등록한 배포 프로필에 한정된다.
+4. **열람**에서 로그인 비밀번호를 다시 입력하면 같은 세션에서 5분 동안 원문 열람·복사와 파일 다운로드가 가능하다. **수정**에서 입력한 필드만 교체하고 기존 파일과 비밀값을 유지할 수 있다. 삭제한 항목에 발급된 키는 즉시 접근 권한을 잃는다. 기존 배포 프로필은 저장된 SSH 비밀번호를 갱신할 수 있다. 대상 호스트·호스트 키·브랜치는 호스트에서 관리한다.
 
-이 버전은 서버마다 웹 관리자 한 명을 지원한다. 로그인 세션은 30분 미사용 또는 발급 후 12시간에 만료된다. 관리자 계정을 등록한 뒤에는 초기 설정 코드를 다시 발급할 수 없다. 인증 앱의 백업을 별도로 보관한다.
+이 버전은 서버마다 웹 관리자 한 명을 지원한다. 로그인 세션은 30분 미사용 또는 발급 후 12시간에 만료된다. **계정 → 복구 코드 8개 발급**에서 생성한 일회용 코드를 인증 앱과 다른 위치에 보관한다. 인증 앱을 잃으면 로그인 화면의 **복구 코드 사용**에서 아이디·비밀번호·코드 한 개를 입력하고 새 앱을 연결한다. 새 OTP를 검증하면 이전 앱·복구 코드·다른 세션이 만료된다. 비밀번호 변경도 기존 세션을 종료한다. 초기 설정 코드는 이미 등록된 계정을 초기화하지 않는다.
+
+관리자 비밀번호를 잊고 기존 인증 앱을 보유한 경우, 서버 터미널에서 `docker compose run --rm --no-deps admin reset-password`를 실행한다. 새 비밀번호와 아직 쓰지 않은 OTP를 확인하면 모든 로그인 세션을 종료한다.
+
+### 저장한 항목을 서비스에서 읽기
+
+1. 보관함에서 대상 항목의 **서비스 키**를 선택한다. 서비스 이름, 만료 일시(UTC) 또는 무기한, 필요한 경우 허용 IP/CIDR을 입력하고 **키 발급**을 누른다. 기본 만료는 30일이다.
+2. 한 번 표시되는 `cid`와 `skey`를 해당 서비스의 비밀 설정에 보관한다. 같은 항목을 쓰는 서비스도 각각 발급한다. **교체할 기존 키**를 선택하면 새 키 발급과 이전 키 폐기가 한 번에 적용된다. **이 키 폐기**는 선택한 서비스의 접근만 중단한다.
+3. 서비스는 `Authorization: Bearer <cid>.<skey>` 헤더로 HTTPS 요청을 보낸다. 내부 CA를 쓰는 서버는 해당 서비스에서도 루트 공개 인증서를 신뢰하도록 설정한다. `GET /api/v1/secrets`는 허용된 항목의 ID·별칭·이름·유형을, `GET /api/v1/secrets/<ID 또는 별칭>`은 그 항목의 `data`를 반환한다. 일반 비밀값은 `data.secret`, 추가 필드는 `data.extra`, 파일은 `data.filename`과 Base64 형식의 `data.attachment`에 있다. 기존 배포 프로필의 응답은 `data.password`와 SSH 프로필 필드를 사용한다.
+
+다음 예시는 서비스 런타임에서 제한된 항목을 읽는다. `KEYVAULT_URL`은 HTTPS 기본 주소, `KEYVAULT_ITEM`은 발급 화면에 나온 ID 또는 별칭이다.
+
+```python
+import os
+from http.client import HTTPSConnection
+from ssl import create_default_context
+from urllib.parse import quote, urlsplit
+import json
+
+endpoint = urlsplit(os.environ["KEYVAULT_URL"])
+if endpoint.scheme != "https":
+    raise ValueError("HTTPS 주소가 필요합니다.")
+context = create_default_context(cafile=os.getenv("KEYVAULT_CA_FILE"))
+client = HTTPSConnection(endpoint.hostname, endpoint.port, context=context, timeout=10)
+try:
+    bearer = os.environ["KEYVAULT_CID"] + "." + os.environ["KEYVAULT_SKEY"]
+    client.request("GET", "/api/v1/secrets/" + quote(os.environ["KEYVAULT_ITEM"], safe=""),
+                   headers={"Authorization": "Bearer " + bearer})
+    response = client.getresponse()
+    if response.status != 200:
+        raise RuntimeError(f"KeyVault HTTP {response.status}")
+    credential = json.loads(response.read())["data"]
+finally:
+    client.close()
+```
+
+잘못된 키·만료·폐기는 HTTP 401, IP 제한은 403, 권한 밖 항목은 404, 쓰기 요청은 405, IP당 분당 120회 초과는 429다. Compose의 API는 지정된 Caddy 컨테이너에서 온 요청에 한해 Caddy가 덮어쓴 실제 접속 IP를 사용한다. **감사 이력**에서 시각, 작업, 결과, 대상, 클라이언트 식별자 일부 및 확인한 IP를 조회한다.
+
+### Windows·Linux 서비스 CLI
+
+Python 3.12 이상에서 `python -m pip install ".[desktop]"`로 설치한다. 아래 명령은 서비스 인증에 사용한다. `configure`는 숨김 입력으로 받은 `skey`를 OS 자격 증명 저장소에 저장한다. Linux 데스크톱에서는 Secret Service가 필요하다. 무인 환경은 서비스 런타임이 제공하는 `KEYVAULT_URL`, `KEYVAULT_CID`, `KEYVAULT_SKEY`, 선택적 `KEYVAULT_CA_FILE`을 사용한다.
+
+```text
+keyvault configure --url https://vault.example.com --cid <cid> --ca-file <ca.pem>
+keyvault list
+keyvault get orders-db
+keyvault get orders-db --reveal
+keyvault run --env DB_PASSWORD=secret --env DB_NAME=extra.DB_NAME orders-db -- my-service
+keyvault ssh dev-shell
+keyvault version
+```
+
+`get`의 기본 출력은 메타데이터다. `run`은 지정한 자식 프로세스에 선택한 필드만 추가하고 KeyVault용 비밀키 환경변수는 제거한다. SSH/Linux 항목에는 주소(`host:port`), 계정 및 비밀번호 또는 개인키를 등록한다. 키 파일과 암호 문구는 파일 필드 및 `extra.passphrase`를 사용한다. `ssh`는 대화형 터미널을 사용하며, `extra.host_key_sha256`에 지정한 OpenSSH 지문 또는 사용자의 기존 `known_hosts`로 호스트 키를 검증한다.
+
+### 분리 백업, 복원 및 키 교체
+
+운영자가 호스트에 DB 백업용 디렉터리와 별도 키 저장소를 준비하고 컨테이너의 실행 UID에 쓰기 권한을 부여한다. 아래 예시에서 경로와 백업 이름을 환경에 맞게 바꾼다. 각 실행은 새 파일 경로를 사용한다.
+
+```sh
+docker compose run --rm --no-deps -v /mnt/db-backups:/dbbackup -v /mnt/key-backups:/keybackup admin backup --to-database /dbbackup/snapshot.db --to-key /keybackup/snapshot.key
+docker compose run --rm --no-deps -v /mnt/db-backups:/dbbackup:ro -v /mnt/key-backups:/keybackup:ro -v /mnt/restored-data:/newdata -v /mnt/restored-keys:/newkeys admin restore --from-database /dbbackup/snapshot.db --from-key /keybackup/snapshot.key --to-database /newdata/vault.db --to-key /newkeys/master.key
+docker compose run --rm --no-deps -v /mnt/rotated-data:/newdata -v /mnt/rotated-keys:/newkeys admin rotate-key --to-database /newdata/vault.db --to-key /newkeys/master.key
+```
+
+백업은 SQLite 온라인 스냅숏, DB 옆의 서명된 매니페스트, 분리된 마스터키로 구성된다. 복원 시 매니페스트, SQLite 및 암호문을 검증하고 새 경로에 결과를 만든다. 복원된 DB의 서비스 키·세션·복구 코드는 모두 무효화된다. 관리자 비밀번호와 인증 앱으로 로그인해 다시 발급한다. 이전 백업의 비밀번호·OTP·삭제된 항목도 과거 상태이므로 외부 접근 전에 대조한다.
+
+마스터키 교체는 새 키로 스냅숏을 재암호화하고 각 레코드를 다시 검증한다. 복원 또는 키 교체본을 실제 사용하기 전에는 쓰기를 중단하고 최종 사본을 준비한다. 검증한 두 경로를 함께 `KEYVAULT_STATE_DIR`, `KEYVAULT_KEY_DIR`에 지정한 뒤 Compose를 기동한다. DB·키가 다른 세대이면 서비스가 시작되지 않는다. 사고 시에는 서비스 키와 노출된 외부 서비스 자격 증명까지 교체한다.
 
 브라우저의 CA 신뢰 설정을 유지하려면 서버 API의 루프백 포트로 SSH 터널을 연결할 수도 있다. 예를 들어 Windows에서 `ssh -L 127.0.0.1:18444:127.0.0.1:18080 user@dev-host`로 접속하고 같은 터미널에서 최초 설정 코드를 발급한다. SSH 호스트 키를 확인하고 터미널을 열어 둔 채 Chrome 또는 Edge에서 `http://keyvault.localhost:18444/`를 연다. 이 주소는 PC의 루프백에 연결되며 PC와 서버 사이의 통신은 SSH로 암호화된다. 이후에는 `ssh -N -L 127.0.0.1:18444:127.0.0.1:18080 user@dev-host`로 터널만 열어 사용할 수 있다.
 

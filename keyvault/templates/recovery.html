@@ -1,0 +1,6 @@
+{% extends 'base.html' %}{% block title %}OTP 복구{% endblock %}{% block content %}<section class="editor"><h1>{{ '새 인증 앱 연결' if reset else '복구 코드 사용' }}</h1>
+<form method="post" class="edit-card stack"><input type="hidden" name="csrf" value="{{ csrf }}">
+{% if reset %}<img src="{{ url_for('otp_qr') }}" alt="새 인증 앱 QR 코드" width="160"><details><summary>수동 등록 키</summary><code>{{ seed }}</code></details><label>새 앱에서 생성한 6자리 코드<input name="otp" autocomplete="one-time-code" inputmode="numeric" pattern="[0-9]{6}" required></label>
+{% else %}<label>아이디<input name="username" autocomplete="username" required></label><label>비밀번호<input name="password" type="password" autocomplete="current-password" required></label>
+<label>일회용 복구 코드<input name="code" type="password" maxlength="32" required></label>{% endif %}
+<button class="primary">{{ '인증 앱 등록' if reset else '복구 시작' }}</button></form></section>{% endblock %}

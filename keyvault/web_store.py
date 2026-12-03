@@ -16,7 +16,6 @@ from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 from .store import Store
 
-
 TYPES = {"web": "웹 계정", "api_key": "API 키", "ssh": "SSH", "windows": "Windows 서버",
          "linux": "Linux 서버", "database": "데이터베이스", "file": "키 파일",
          "env": "환경변수", "custom": "기타"}
@@ -44,6 +43,13 @@ def password_matches(encoded, password):
         return True
     except InvalidKey:
         return False
+
+
+def hash_password(password):
+    if not 12 <= len(password) <= 256:
+        raise WebError("새 비밀번호는 12~256자로 입력하세요.")
+    return Argon2id(salt=os.urandom(16), length=32, iterations=3, lanes=1,
+                    memory_cost=65536).derive_phc_encoded(password.encode())
 
 
 def otp_step(seed, code, now):
@@ -75,8 +81,38 @@ class WebVault(Store):
                 CREATE TABLE IF NOT EXISTS web_items (
                     id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
                     created INTEGER NOT NULL, payload BLOB NOT NULL);
-                COMMIT;
+                CREATE TABLE IF NOT EXISTS service_keys (
+                    cid TEXT PRIMARY KEY, verifier BLOB NOT NULL, service TEXT NOT NULL,
+                    item_id TEXT REFERENCES web_items(id) ON DELETE CASCADE,
+                    profile TEXT REFERENCES profiles(alias) ON DELETE CASCADE,
+                    issued INTEGER NOT NULL, expires INTEGER, revoked INTEGER, used INTEGER,
+                    network TEXT, operation TEXT NOT NULL UNIQUE, owner INTEGER NOT NULL DEFAULT 1,
+                    CHECK ((item_id IS NULL) <> (profile IS NULL)));
+                CREATE INDEX IF NOT EXISTS service_scope ON service_keys(item_id,profile);
+                CREATE TABLE IF NOT EXISTS recovery_codes (verifier BLOB PRIMARY KEY);
+                CREATE TABLE IF NOT EXISTS otp_change (
+                    id INTEGER PRIMARY KEY CHECK(id=1), token BLOB NOT NULL, seed BLOB NOT NULL,
+                    expires INTEGER NOT NULL, session BLOB);
+                CREATE TABLE IF NOT EXISTS crypto_state (
+                    id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
+                INSERT OR IGNORE INTO crypto_state VALUES (1,1);
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(web_items)")}
+            for name, declaration in [("alias", "TEXT"), ("tags", "TEXT NOT NULL DEFAULT ''"),
+                                      ("revision", "INTEGER NOT NULL DEFAULT 1"),
+                                      ("owner", "INTEGER NOT NULL DEFAULT 1")]:
+                if name not in columns:
+                    db.execute("ALTER TABLE web_items ADD COLUMN " + name + " " + declaration)
+            db.execute("CREATE UNIQUE INDEX IF NOT EXISTS web_item_alias ON web_items(alias)")
+            for table in ("profiles","clients","audit"):
+                fields = {row[1] for row in db.execute("PRAGMA table_info("+table+")")}
+                if "owner" not in fields:
+                    db.execute("ALTER TABLE "+table+" ADD COLUMN owner INTEGER NOT NULL DEFAULT 1")
+                if table=="audit" and "peer" not in fields:
+                    db.execute("ALTER TABLE audit ADD COLUMN peer TEXT")
+            if db.execute("PRAGMA user_version").fetchone()[0] > 2:
+                raise ValueError("더 최근 버전의 DB입니다.")
+            db.execute("PRAGMA user_version=2")
 
     @contextmanager
     def transaction(self):
@@ -137,8 +173,7 @@ class WebVault(Store):
             step = otp_step(seed, code, now)
             if step < 0:
                 raise WebError("인증 앱의 6자리 코드를 확인하세요.", 403)
-            encoded = Argon2id(salt=os.urandom(16), length=32, iterations=3, lanes=1,
-                               memory_cost=65536).derive_phc_encoded(password.encode())
+            encoded = hash_password(password)
             db.execute("INSERT INTO web_admin SELECT 1,?,?,seed,? FROM web_setup", (user, encoded, step))
             db.execute("DELETE FROM web_setup")
             self._audit(db, "web.enroll", "ok")
@@ -187,6 +222,7 @@ class WebVault(Store):
     def logout(self, token):
         with self.transaction() as db:
             db.execute("DELETE FROM web_sessions WHERE token=?", (digest(token),))
+            self._audit(db, "web.logout", "ok")
 
     def unlock(self, token, password):
         self.take_attempt("unlock")
@@ -206,19 +242,19 @@ class WebVault(Store):
     def items(self):
         with closing(self._connect()) as db:
             db.row_factory = sqlite3.Row
-            return db.execute("""SELECT id,name,kind,created FROM web_items UNION ALL
-                SELECT 'profile-' || alias,alias,'profile',0 FROM profiles
+            return db.execute("""SELECT id,name,kind,created,alias,tags FROM web_items UNION ALL
+                SELECT 'profile-' || alias,alias,'profile',0,alias,'' FROM profiles
                 ORDER BY created DESC,name""").fetchall()
 
-    def add(self, token, name, kind, data):
+    def add(self, token, name, kind, data, alias=None, tags=""):
         ident = secrets.token_hex(16)
         with self.transaction() as db:
             if not self.active(db, token):
                 raise WebError("다시 로그인하세요.", 401)
             payload = self._seal(self._cipher(), json.dumps(data, ensure_ascii=False).encode(),
                                  ("web:item:v1:"+ident).encode())
-            db.execute("INSERT INTO web_items VALUES (?,?,?,?,?)",
-                       (ident, name, kind, int(time.time()), payload))
+            db.execute("INSERT INTO web_items(id,name,kind,created,payload,alias,tags) VALUES (?,?,?,?,?,?,?)",
+                       (ident, name, kind, int(time.time()), payload, alias, tags))
             self._audit(db, "web.item.create", "ok", alias=ident)
         return ident
 

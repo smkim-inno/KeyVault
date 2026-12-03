@@ -7,14 +7,18 @@ from http import HTTPStatus
 from cryptography.exceptions import InvalidTag
 from waitress import serve
 
+from .management import ManagedVault
+from .network import ApiAccess
 from .profile import ALIAS
-from .store import configured_store
+from .store import audit_peer, configured_store
 from .web import BODY_LIMIT, create_web
 
 
 def application(store):
-    web = create_web(store)
-    def respond(environ, start_response):
+    vault = ManagedVault(store.database, store.key_file)
+    web = create_web(vault)
+    access = ApiAccess()
+    def dispatch(environ, start_response, peer):
         prefix = "/api/v1/secrets/"
         path = environ.get("PATH_INFO", "")
         if path != "/health" and not path.startswith("/api/"):
@@ -28,14 +32,17 @@ def application(store):
                 status, payload = 200, {"status": "ready"}
             except (sqlite3.Error, OSError, ValueError, InvalidTag):
                 status, payload = 503, {"status": "unavailable"}
-        elif not path.startswith(prefix) or not ALIAS.fullmatch(path[len(prefix):]):
+        elif path != prefix[:-1] and (not path.startswith(prefix) or not ALIAS.fullmatch(path[len(prefix):])):
             status = 404
         else:
             match = re.fullmatch(r"Bearer ([0-9a-f]{32})\.([A-Za-z0-9_-]{43})",
                                  environ.get("HTTP_AUTHORIZATION", ""))
             try:
                 cid, skey = match.groups() if match else ("", "")
-                status, payload = store.read(cid, skey, path[len(prefix):])
+                if access.allowed(peer):
+                    status, payload = vault.program_read(cid, skey, path[len(prefix):] or None, peer)
+                else:
+                    status = 429
             except (sqlite3.Error, OSError, ValueError, InvalidTag):
                 status = 503
         body = json.dumps(payload if payload is not None else {"status": status}, separators=(",", ":")).encode()
@@ -43,6 +50,13 @@ def application(store):
             ("Content-Type", "application/json"), ("Content-Length", str(len(body))),
             ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")])
         return [body]
+    def respond(environ, start_response):
+        peer = access.peer(environ)
+        mark = audit_peer.set(str(peer) if peer is not None else None)
+        try:
+            return dispatch(environ, start_response, peer)
+        finally:
+            audit_peer.reset(mark)
     return respond
 
 
