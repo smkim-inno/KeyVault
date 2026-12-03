@@ -21,8 +21,8 @@ from flask import (
 )
 
 from .management import ManagedVault
-from .web_management import item_form, management_routes
-from .web_store import TOKEN, TYPES, WebError
+from .web_management import management_routes
+from .web_store import PASSWORD_MIN_LENGTH, TOKEN, TYPES, WebError
 
 SESSION = "__Host-kv-session"
 GUARD = "__Host-kv-form"
@@ -70,7 +70,8 @@ def create_web(store):
 
     @app.context_processor
     def common():
-        return dict(types=TYPES, csrf=getattr(g, "csrf", ""), admin=getattr(g, "admin", None))
+        return dict(types=TYPES, csrf=getattr(g, "csrf", ""), admin=getattr(g, "admin", None),
+                    password_min=PASSWORD_MIN_LENGTH)
 
     @app.template_filter("registered_date")
     def registered_date(timestamp):
@@ -172,17 +173,6 @@ def create_web(store):
         if not g.admin:
             return redirect(url_for("login" if vault.initialized() else "setup"), 303)
         return render_template("items.html", items=vault.items())
-
-    @app.route("/items/new", methods=["GET", "POST"])
-    def new_item():
-        if request.method == "POST":
-            name, kind, alias, tags, data = item_form()
-            try:
-                ident = vault.add(g.token, name, kind, data, alias, tags)
-            except sqlite3.IntegrityError:
-                raise WebError("이미 사용 중인 별칭입니다.", 409) from None
-            return redirect(url_for("index")+"#item-"+ident, 303)
-        return render_template("new.html")
 
     @app.post("/unlock")
     def unlock():

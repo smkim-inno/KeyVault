@@ -186,6 +186,8 @@ class MvpFlows(unittest.TestCase):
             {
                 "name": "Orders",
                 "kind": "database",
+                "auth_password": self.password,
+                "operation": secrets.token_hex(16),
                 "alias": alias,
                 "tags": "finance",
                 "account": "dbuser",
@@ -194,8 +196,8 @@ class MvpFlows(unittest.TestCase):
                 "file": (io.BytesIO(b"fixture-attachment"), "key.bin"),
             },
         )
-        self.assertEqual(response.status_code, 303)
-        return response.location.split("#item-")[1]
+        self.assertEqual(response.status_code, 200)
+        return re.search(r'href="/#item-([a-f0-9]{32})"', response.text)[1]
 
     def issue(self, ident, **overrides):
         form = {
@@ -226,6 +228,8 @@ class MvpFlows(unittest.TestCase):
         ident = self.add()
         route = "/items/" + ident
         self.assertEqual(self.client.get(route + "/keys").status_code, 200)
+        with self.vault.transaction() as db:
+            db.execute("UPDATE web_sessions SET unlock_until=0")
         self.assertEqual(self.post(route + "/keys", {}).status_code, 428)
         self.unlock()
         pair = self.issue(ident, network="127.0.0.1/32")
@@ -291,6 +295,34 @@ class MvpFlows(unittest.TestCase):
         self.assertNotIn(pair[1].encode(), self.vault.database.read_bytes())
         self.assertEqual(self.client.post("/api/v1/secrets/legacy").status_code, 405)
 
+    def test_save_issues_one_scoped_key_atomically(self):
+        page = self.client.get("/items/new").text
+        operation = re.search(r'name="operation" value="([a-f0-9]{32})"', page)[1]
+        form = {"name": "Billing", "kind": "api_key", "secret": "fixture-token", "operation": operation}
+        self.assertEqual(self.post("/items/new", form).status_code, 428)
+        form["auth_password"] = self.password
+        self.assertEqual(self.post("/items/new", dict(form, network="wrong")).status_code, 400)
+        with self.vault.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM web_items").fetchone()[0], 0)
+        issued = self.post("/items/new", form)
+        self.assertEqual(issued.status_code, 200)
+        self.assertEqual(issued.headers["Cache-Control"], "no-store")
+        ident = re.search(r'href="/#item-([a-f0-9]{32})"', issued.text)[1]
+        pair = tuple(
+            re.search(r"<dt>" + k + r"</dt><dd>([A-Za-z0-9_-]+)</dd>", issued.text)[1]
+            for k in ("cid", "skey")
+        )
+        self.assertEqual(self.api(pair, "/" + ident).json["data"]["secret"], "fixture-token")
+        self.assertEqual(self.api(pair, "/legacy").status_code, 404)
+        self.assertEqual(self.post("/items/new", form).status_code, 409)
+        with self.vault.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM web_items").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM service_keys").fetchone()[0], 1)
+            issued_at, expires = db.execute("SELECT issued,expires FROM service_keys").fetchone()
+            self.assertAlmostEqual(expires - issued_at, 30 * 86400, delta=2)
+        self.assertNotIn(pair[1], self.client.get("/items/" + ident + "/keys").text)
+        self.assertNotIn(pair[1].encode(), self.vault.database.read_bytes())
+
     def test_recovery_password_and_sessions(self):
         self.unlock()
         old_session = self.client.get_cookie(SESSION).value
@@ -317,7 +349,13 @@ class MvpFlows(unittest.TestCase):
         self.assertIsNone(self.vault.session(old_session))
         self.unlock()
         after = self.client.get_cookie(SESSION).value
-        new_pw = self.password + "-changed"
+        new_pw = "eight888"
+        self.assertEqual(
+            self.post(
+                "/account", {"action": "password", "new_password": new_pw[:7], "confirm": new_pw[:7]}
+            ).status_code,
+            400,
+        )
         self.assertEqual(
             self.post(
                 "/account",
@@ -366,7 +404,7 @@ class MvpFlows(unittest.TestCase):
         for expired in (pair, self.legacy):
             self.assertEqual(self.api(expired, "/legacy").status_code, 401)
         now = int(time.time()) + 90
-        new_password = self.password + "-from-host"
+        new_password = "host8888"
         with patch("keyvault.management.time.time", return_value=now):
             with self.assertRaises(WebError):
                 self.vault.reset_password_at_host(new_password, "x")

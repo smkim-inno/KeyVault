@@ -3,7 +3,7 @@
 <form method="post" class="edit-card stack"><h2>복구 코드</h2><p>사용 가능한 코드 {{ count }}개. 새로 발급하면 기존 복구 코드는 만료됩니다.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="codes"><input type="hidden" name="previous" value="{{ previous }}">{% include 'fresh.html' %}<button class="primary">복구 코드 8개 발급</button></form>
 <form method="post" class="edit-card stack"><h2>비밀번호 변경</h2><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="password">{% include 'fresh.html' %}
-<label>새 비밀번호<input type="password" name="new_password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
-<label>새 비밀번호 확인<input type="password" name="confirm" autocomplete="new-password" required></label><button class="primary">비밀번호 변경</button></form>
+<label>새 비밀번호 <small>{{ password_min }}자 이상</small><input type="password" name="new_password" autocomplete="new-password" minlength="{{ password_min }}" maxlength="256" required></label>
+<label>새 비밀번호 확인<input type="password" name="confirm" autocomplete="new-password" minlength="{{ password_min }}" maxlength="256" required></label><button class="primary">비밀번호 변경</button></form>
 <form method="post" class="edit-card stack"><h2>인증 앱 교체</h2><p>새 앱의 코드를 확인하면 이전 OTP와 다른 로그인 세션이 만료됩니다.</p>
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="otp">{% include 'fresh.html' %}<button class="secondary">새 인증 앱 연결</button></form></section>{% endblock %}

@@ -1,0 +1,3 @@
+<label>만료 시각 (UTC)<input type="datetime-local" name="expires" value="{{ (now+30*86400)|utc_input }}"></label>
+<label class="check"><input type="checkbox" name="unlimited"> 무기한</label>
+<label>허용 IP 또는 CIDR <small>선택</small><input name="network" placeholder="비우면 IP 제한 없음"></label>

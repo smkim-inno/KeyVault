@@ -45,9 +45,12 @@ def password_matches(encoded, password):
         return False
 
 
+PASSWORD_MIN_LENGTH = 8
+
+
 def hash_password(password):
-    if not 12 <= len(password) <= 256:
-        raise WebError("새 비밀번호는 12~256자로 입력하세요.")
+    if not PASSWORD_MIN_LENGTH <= len(password) <= 256:
+        raise WebError(f"새 비밀번호는 {PASSWORD_MIN_LENGTH}~256자로 입력하세요.")
     return Argon2id(salt=os.urandom(16), length=32, iterations=3, lanes=1,
                     memory_cost=65536).derive_phc_encoded(password.encode())
 
@@ -164,8 +167,8 @@ class WebVault(Store):
                 db.execute("UPDATE web_limits SET attempts=attempts+1 WHERE bucket=?", (bucket,))
 
     def enroll(self, token, user, password, code):
-        if not re.fullmatch(r"[\w.@-]{2,64}", user) or not 12 <= len(password) <= 256:
-            raise WebError("아이디는 2~64자, 비밀번호는 12~256자로 입력하세요.")
+        if not re.fullmatch(r"[\w.@-]{2,64}", user):
+            raise WebError("아이디는 2~64자로 입력하세요.")
         self.take_attempt("enrollment")
         with self.transaction() as db:
             seed = self.enrollment_seed(db, token)
@@ -245,18 +248,6 @@ class WebVault(Store):
             return db.execute("""SELECT id,name,kind,created,alias,tags FROM web_items UNION ALL
                 SELECT 'profile-' || alias,alias,'profile',0,alias,'' FROM profiles
                 ORDER BY created DESC,name""").fetchall()
-
-    def add(self, token, name, kind, data, alias=None, tags=""):
-        ident = secrets.token_hex(16)
-        with self.transaction() as db:
-            if not self.active(db, token):
-                raise WebError("다시 로그인하세요.", 401)
-            payload = self._seal(self._cipher(), json.dumps(data, ensure_ascii=False).encode(),
-                                 ("web:item:v1:"+ident).encode())
-            db.execute("INSERT INTO web_items(id,name,kind,created,payload,alias,tags) VALUES (?,?,?,?,?,?,?)",
-                       (ident, name, kind, int(time.time()), payload, alias, tags))
-            self._audit(db, "web.item.create", "ok", alias=ident)
-        return ident
 
     def reveal(self, token, ident):
         with self.transaction() as db:

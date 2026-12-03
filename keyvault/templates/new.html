@@ -2,24 +2,36 @@
 {% block title %}인증정보 {{ '수정' if item else '등록' }}{% endblock %}
 {% block content %}
 <section class="editor">
-  <a class="back" href="/">← 보관함</a><h1>인증정보 {{ '수정' if item else '등록' }}</h1>
-  <p class="lead">{{ '빈 접속정보·비밀값·파일 필드는 기존 값을 유지합니다.' if item else '보관함에 표시할 이름을 정하고 접속 정보를 입력하세요.' }}</p>
-  <form method="post" enctype="multipart/form-data" class="edit-card stack" autocomplete="off">
+  <a class="back" href="/">← 보관함</a>
+  <h1>인증정보 {{ '수정' if item else '등록' }}</h1>
+  <p class="lead">{{ '비워 둔 접속정보와 비밀값은 기존 값을 유지합니다.' if item else '저장하면 이 항목을 읽을 수 있는 cid와 skey가 함께 발급됩니다.' }}</p>
+  <form method="post" enctype="multipart/form-data" class="edit-card stack" autocomplete="off" {% if not item %}data-register{% endif %}>
     <input type="hidden" name="csrf" value="{{ csrf }}">
-    {% if item %}<input type="hidden" name="revision" value="{{ item.revision }}">{% endif %}
-    <div class="pair"><label>이름<input name="name" value="{{ item.name if item else '' }}" maxlength="120" required autofocus placeholder="예: 개발 DB"></label>
-    <label>유형<select name="kind">{% for key,label in types.items() %}<option value="{{ key }}" {% if item and item.kind==key %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label></div>
-    <div class="pair"><label>API 별칭 <small>선택</small><input name="alias" maxlength="96" value="{{ (item.alias or '') if item else '' }}"></label>
-    <label>검색 태그 <small>선택</small><input name="tags" maxlength="240" value="{{ item.tags if item else '' }}"></label></div>
-    <div class="pair"><label>주소 <small>선택</small><input name="address" maxlength="2048" placeholder="URL 또는 호스트와 포트"></label>
-    <label>계정 <small>선택</small><input name="account" maxlength="2048" placeholder="아이디 또는 사용자 이름"></label></div>
-    <label>비밀값<input type="password" name="secret" autocomplete="new-password" placeholder="비밀번호 또는 API 키"></label>
-    <details><summary>여러 줄의 키 직접 입력</summary><label>키 원문<textarea name="multiline" rows="4" spellcheck="false" autocomplete="off"></textarea></label></details>
-    <label>키 파일 <small>선택 · 최대 128 KiB</small><input type="file" name="file"></label>
-    <label>메모 <small>선택</small><textarea name="notes" maxlength="8192" rows="2"></textarea></label>
-    <details><summary>유형별 추가 필드</summary><p>환경변수, DB 이름, SSH 호스트 키 지문 등 이름과 값을 JSON으로 입력하세요.</p><textarea name="extra" rows="3" placeholder='{"DB_NAME":"orders"}' aria-label="추가 필드"></textarea></details>
-    {% if item %}<details><summary>기존 필드 지우기</summary>{% for field,label in [('address','주소'),('account','계정'),('secret','비밀값'),('notes','메모'),('attachment','파일'),('extra','추가 필드')] %}<label class="check"><input type="checkbox" name="remove" value="{{ field }}"> {{ label }}</label>{% endfor %}</details>{% include 'fresh.html' %}{% endif %}
-    <div class="actions end"><a class="secondary" href="/">취소</a><button class="primary">보관함에 저장</button></div>
+    {% if item %}<input type="hidden" name="revision" value="{{ item.revision }}">
+    {% else %}<input type="hidden" name="operation" value="{{ operation }}">{% endif %}
+    <label>이름<input name="name" value="{{ item.name if item else '' }}" maxlength="120" required autofocus placeholder="예: 주문 서비스 DB"></label>
+    <label>저장할 비밀번호 또는 키<input type="password" name="secret" autocomplete="new-password" placeholder="{{ '변경할 때만 입력' if item else '서비스에서 사용할 값' }}"></label>
+    <details class="options"><summary>파일 또는 여러 줄 키 입력</summary><div class="stack">
+      <label>키 파일 <small>최대 128 KiB</small><input type="file" name="file"></label>
+      <label>여러 줄 키<textarea name="multiline" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
+    </div></details>
+    <details class="options"><summary>유형·계정·주소 등 추가 정보</summary><div class="stack">
+      <div class="pair"><label>유형<select name="kind">{% for key,label in types.items() %}<option value="{{ key }}" {% if (item and item.kind==key) or (not item and key=='custom') %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+        <label>계정<input name="account" maxlength="2048" placeholder="아이디 또는 사용자 이름"></label></div>
+      <label>주소<input name="address" maxlength="2048" placeholder="URL 또는 호스트와 포트"></label>
+      <div class="pair"><label>API 별칭<input name="alias" maxlength="96" value="{{ (item.alias or '') if item else '' }}"></label>
+        <label>검색 태그<input name="tags" maxlength="240" value="{{ item.tags if item else '' }}"></label></div>
+      <label>메모<textarea name="notes" maxlength="8192" rows="2"></textarea></label>
+      <label>추가 필드 <small>JSON</small><textarea name="extra" rows="3" placeholder='{"DB_NAME":"orders"}'></textarea></label>
+    </div></details>
+    {% if item %}
+    <details class="options"><summary>기존 필드 지우기</summary><div class="stack">{% for field,label in [('address','주소'),('account','계정'),('secret','비밀값'),('notes','메모'),('attachment','파일'),('extra','추가 필드')] %}<label class="check"><input type="checkbox" name="remove" value="{{ field }}"> {{ label }}</label>{% endfor %}</div></details>
+    {% else %}
+    <details class="options"><summary>키 만료·허용 IP 설정 <small>기본 30일</small></summary><div class="stack">{% include 'key_options.html' %}</div></details>
+    {% endif %}
+    {% include 'fresh.html' %}
+    {% if not item %}<p role="alert" class="error" hidden tabindex="-1"></p>{% endif %}
+    <div class="actions end"><a class="secondary" href="/">취소</a><button class="primary">{{ '변경 저장' if item else '저장' }}</button></div>
   </form>
   {% if item %}<details class="edit-card"><summary>항목 삭제</summary><form method="post" action="{{ url_for('delete_item',ident=item.id) }}" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}">{% include 'fresh.html' %}<label class="check"><input type="checkbox" name="confirm" value="delete" required> 이 항목과 연결된 서비스 키를 모두 삭제합니다.</label><button class="secondary">삭제 확인</button></form></details>{% endif %}
 </section>

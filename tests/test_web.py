@@ -22,7 +22,7 @@ class WebFlows(unittest.TestCase):
         self.store.initialize()
         self.app = create_web(self.store)
         self.client = self.app.test_client()
-        self.password = "synthetic-web-test-only"
+        self.password = "test8888"
         self.username = "test-admin"
 
     def csrf(self, path="/", client=None):
@@ -46,6 +46,9 @@ class WebFlows(unittest.TestCase):
         with self.store.transaction() as db:
             self.seed = self.store.enrollment_seed(db, token)
         form = dict(username=self.username, password=self.password, confirm=self.password, otp=self.otp())
+        self.assertIn(b'minlength="8"', self.client.get("/setup/account").data)
+        self.assertEqual(self.post("/setup/account", dict(form, password="short77", confirm="short77"),
+                                   page="/setup/account").status_code, 400)
         self.assertEqual(self.post("/setup/account", form, page="/setup/account").status_code, 303)
         return form
 
@@ -83,16 +86,19 @@ class WebFlows(unittest.TestCase):
         self.store.put_profile(profile, "synthetic-profile-password")
         pair = self.store.issue(profile["alias"], None)
         self.enroll()
-        data = dict(kind="file",name="<test>",address="local.test",account="fixture",
+        data = dict(kind="file",name="<test>",address="local.test",account="fixture", auth_password=self.password,
+                    operation="a"*32,
                     secret="synthetic-item-password",file=(io.BytesIO(b"fixture-file-only"),"key.pem"))
         saved = self.post("/items/new", data)
-        self.assertEqual(saved.status_code, 303)
-        ident = saved.location.split("#item-")[1]
+        self.assertEqual(saved.status_code, 200)
+        ident = re.search(r'href="/#item-([a-f0-9]{32})"', saved.get_data(as_text=True))[1]
         listing = self.client.get("/")
         self.assertIn(b"&lt;test&gt;", listing.data)
         self.assertNotIn(b"synthetic-item-password", listing.data)
         self.assertNotIn(b"synthetic-profile-password", listing.data)
         path = f"/items/{ident}"
+        with self.store.transaction() as db:
+            db.execute("UPDATE web_sessions SET unlock_until=0")
         self.assertEqual(self.post(path+"/reveal").status_code, 428)
         self.assertEqual(self.post(path+"/file").status_code, 428)
         self.assertEqual(self.post("/unlock", {"password":"wrong"}).status_code, 403)

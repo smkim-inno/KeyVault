@@ -2,8 +2,7 @@
 {% block title %}인증정보 보관함{% endblock %}
 {% block content %}
 <section class="workspace">
-  <div class="eyebrow">WORKSPACE <span>/</span> VAULT</div>
-  <div class="heading"><div><h1>인증정보 보관함</h1><p class="lead">저장된 계정, 비밀번호와 키를 관리하세요.</p></div>
+  <div class="heading"><h1>인증정보 보관함</h1>
     <a class="primary" href="/items/new"><b aria-hidden="true">＋</b> 인증정보 등록</a></div>
   <div class="library">
     <div class="library-top"><h2>전체 항목 <span class="count">{{ items|length }}</span></h2>
@@ -14,7 +13,7 @@
       <span class="item-name"><span class="item-icon" aria-hidden="true">{{ {'web':'W','api_key':'{}','profile':'>_','database':'DB','env':'$','file':'F'}.get(item.kind,'K') }}</span><strong>{{ item.name }}</strong></span>
       <span class="kind">{{ types.get(item.kind, '배포 프로필') }}</span>
       <time>{{ item.created|registered_date if item.created else '—' }}</time>
-      <div class="row-actions"><button class="view" data-open="{{ item.id }}">열람</button><a class="view" href="{{ url_for('service_keys',ident=item.id) }}">서비스 키</a><a class="view" href="{{ url_for('edit_item',ident=item.id) }}">수정</a></div>
+      <div class="row-actions"><button class="view" data-open="{{ item.id }}">값 보기</button><a class="view" href="{{ url_for('service_keys',ident=item.id) }}">키 관리</a><a class="view" href="{{ url_for('edit_item',ident=item.id) }}">수정</a></div>
     </article>
     {% else %}<p class="empty">아직 등록한 인증정보가 없습니다. 첫 항목을 등록하세요.</p>{% endfor %}
     <p id="no-results" class="empty" hidden>검색 결과가 없습니다.</p>

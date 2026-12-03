@@ -1,14 +1,14 @@
 {% extends 'base.html' %}{% block title %}서비스 키{% endblock %}{% block content %}
-<section class="editor"><a class="back" href="/">← 보관함</a><h1>서비스 키</h1><p class="lead"><strong>{{ item.name }}</strong> 항목을 읽을 서비스마다 키를 발급하세요.</p>
+<section class="editor"><a class="back" href="/">← 보관함</a><h1>키 관리</h1><p class="lead">{{ item.name }}</p>
 <section class="edit-card"><h2>발급된 키</h2>
 {% for k in keys %}<article class="key-entry"><strong>{{ k.service }}</strong>
 <span class="kind">{{ '폐기됨' if k.revoked else '만료됨' if k.expires and k.expires <= now else '활성' }}</span>
 <dl><dt>cid</dt><dd>{{ k.cid }}</dd><dt>만료</dt><dd>{{ k.expires|utc_time if k.expires else '무기한' }}</dd>{% if k.network %}<dt>허용 IP</dt><dd>{{ k.network }}</dd>{% endif %}<dt>마지막 사용</dt><dd>{{ k.used|utc_time }}</dd></dl>
 {% if not k.revoked %}<details><summary>이 키 폐기</summary><form method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="cid" value="{{ k.cid }}">{% include 'fresh.html' %}<button class="secondary">이 서비스의 접근 차단</button></form></details>{% endif %}</article>
 {% else %}<p>아직 발급한 키가 없습니다.</p>{% endfor %}</section>
-<form method="post" class="edit-card stack"><h2>서비스 키 발급</h2><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">
-<label>서비스 이름<input name="service" maxlength="96" required placeholder="예: 주문 서비스"></label>
-<label>만료 시각 (UTC)<input type="datetime-local" name="expires" value="{{ (now+30*86400)|utc_input }}"></label><label class="check"><input type="checkbox" name="unlimited"> 무기한</label>
-<label>허용 IP 또는 CIDR <small>선택</small><input name="network" placeholder="비우면 IP 제한 없음"></label>
+<details class="edit-card" {% if not keys %}open{% endif %}><summary>{{ '키 추가 또는 교체' if keys else '이 항목의 키 받기' }}</summary>
+<form method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">
+<label>키 이름<input name="service" maxlength="96" required {% if not keys %}value="기본 키"{% endif %} placeholder="예: 주문 서비스"></label>
+<details class="options"><summary>키 만료·허용 IP 설정 <small>기본 30일</small></summary><div class="stack">{% include 'key_options.html' %}</div></details>
 {% if keys %}<label>교체할 기존 키<select name="replace"><option value="">새 키로 추가</option>{% for k in keys if not k.revoked %}<option value="{{ k.cid }}">{{ k.service }} · {{ k.cid[-8:] }}</option>{% endfor %}</select></label>{% endif %}
-{% include 'fresh.html' %}<button class="primary">키 발급</button></form></section>{% endblock %}
+{% include 'fresh.html' %}<button class="primary">키 발급</button></form></details></section>{% endblock %}

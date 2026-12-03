@@ -1,9 +1,72 @@
 "use strict";
 
-const oneTimeValues = document.querySelector("[data-once]");
-if (oneTimeValues) {
-  window.addEventListener("pagehide", () => oneTimeValues.replaceChildren());
-  setTimeout(() => oneTimeValues.replaceChildren(), 300000);
+function prepareReceipt(panel) {
+  if (!panel) return;
+  const address = panel.querySelector("[data-api-path]");
+  if (address) address.textContent = new URL(address.textContent, location.origin).href;
+  panel.addEventListener("click", async event => {
+    const button = event.target.closest("[data-copy-previous], [data-copy-url]");
+    if (!button) return;
+    const source = button.hasAttribute("data-copy-url") ? address : button.closest("dd").previousElementSibling;
+    const status = panel.querySelector("[data-copy-status]");
+    try {
+      await navigator.clipboard.writeText(source.textContent);
+      status.textContent = button.textContent + " 완료";
+    } catch { status.textContent = "값을 선택해서 복사하세요."; }
+  });
+  const clear = () => panel.replaceChildren();
+  window.addEventListener("pagehide", clear, {once:true});
+  setTimeout(clear, 300000);
+}
+prepareReceipt(document.querySelector("[data-once]"));
+
+function requirePassword(label) {
+  label.hidden = false;
+  label.querySelector("input").disabled = false;
+}
+document.querySelectorAll("[data-fresh-for]").forEach(label => {
+  if (label.hidden) setTimeout(() => requirePassword(label), Number(label.dataset.freshFor) * 1000);
+});
+
+const registration = document.querySelector("[data-register]");
+if (registration) {
+  registration.addEventListener("submit", async event => {
+    event.preventDefault();
+    const submit = registration.querySelector("button[type=submit], button.primary");
+    if (submit.disabled) return;
+    submit.disabled = true;
+    const errorBox = registration.querySelector("[role=alert]");
+    errorBox.hidden = true;
+    try {
+      const response = await fetch(registration.action, {
+        method:"POST", body:new FormData(registration), cache:"no-store",
+        headers:{"X-CSRF-Token":registration.elements.csrf.value}
+      });
+      if (!response.ok) {
+        if (response.status === 428) requirePassword(registration.querySelector("[data-fresh-for]"));
+        const json = response.headers.get("Content-Type")?.includes("application/json");
+        errorBox.textContent = json ? (await response.json()).error : "입력값이나 파일 크기를 확인하세요.";
+        errorBox.hidden = false;
+        errorBox.focus();
+        return;
+      }
+      const result = new DOMParser().parseFromString(await response.text(), "text/html");
+      const main = result.querySelector("main");
+      if (!main?.querySelector("[data-once]")) throw new Error();
+      registration.reset();
+      document.querySelector("main").replaceWith(main);
+      document.title = result.title;
+      prepareReceipt(main.querySelector("[data-once]"));
+      const title = main.querySelector("h1");
+      title.tabIndex = -1;
+      title.focus();
+      window.scrollTo(0, 0);
+    } catch {
+      errorBox.textContent = "저장 결과를 확인할 수 없습니다. 보관함에서 항목을 확인하세요.";
+      errorBox.hidden = false;
+      errorBox.focus();
+    } finally { submit.disabled = false; }
+  });
 }
 
 const search = document.querySelector("#search");

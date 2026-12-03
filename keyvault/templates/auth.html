@@ -22,9 +22,9 @@
       <details><summary>설정 코드 발급 방법</summary><p>SSH로 서버에 접속한 뒤, KeyVault 설치 디렉터리에서 실행하세요. 코드는 15분간 유효합니다.</p><code>docker compose run --rm --no-deps admin web-setup</code></details>
       {% else %}
       <label>아이디<input name="username" required maxlength="64" autocomplete="username" autofocus></label>
-      <label>{{ '새 비밀번호' if mode == 'enroll' else '비밀번호' }}<input type="password" name="password" required maxlength="256" {% if mode == 'enroll' %}minlength="12" placeholder="12자 이상" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}></label>
+      <label>{{ '새 비밀번호' if mode == 'enroll' else '비밀번호' }}<input type="password" name="password" required maxlength="256" {% if mode == 'enroll' %}minlength="{{ password_min }}" placeholder="{{ password_min }}자 이상" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}></label>
       {% if mode == 'enroll' %}
-      <label>비밀번호 확인<input type="password" name="confirm" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <label>비밀번호 확인<input type="password" name="confirm" required minlength="{{ password_min }}" maxlength="256" autocomplete="new-password"></label>
       <div class="qr-box"><img src="/setup/qr" alt="인증 앱 등록용 QR 코드" width="140" height="140">
         <div><strong>인증 앱 연결</strong><p>휴대폰 인증 앱에서 QR 코드를 스캔하세요.</p>
         <details><summary>수동 입력 키</summary><code>{{ seed }}</code></details></div></div>{% endif %}

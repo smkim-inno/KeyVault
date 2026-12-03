@@ -124,6 +124,29 @@ class ManagedVault(WebVault):
         return keys
 
     def issue_key(self, token, ident, service, expires, network, operation, replace=None):
+        with self.transaction() as db:
+            self.authorized(db, token, fresh=True)
+            return self._issue_key(db, self.item(db, ident), service, expires, network, operation, replace)
+
+    def add_with_key(self, token, values, expires, network, operation):
+        name, kind, alias, tags, data = values
+        with self.transaction() as db:
+            self.authorized(db, token, fresh=True)
+            ident = secrets.token_hex(16)
+            payload = self._seal(
+                self._cipher(),
+                json.dumps(data, ensure_ascii=False).encode(),
+                ("web:item:v1:" + ident).encode(),
+            )
+            db.execute(
+                "INSERT INTO web_items(id,name,kind,created,payload,alias,tags) VALUES (?,?,?,?,?,?,?)",
+                (ident, name, kind, int(time.time()), payload, alias, tags),
+            )
+            self._audit(db, "web.item.create", "ok", alias=ident)
+            cid, skey = self._issue_key(db, self.item(db, ident), "기본 키", expires, network, operation)
+            return ident, cid, skey
+
+    def _issue_key(self, db, item, service, expires, network, operation, replace=None):
         if not service or len(service) > 96 or not re.fullmatch(r"[a-f0-9]{32}", operation):
             raise WebError("서비스 이름과 발급 요청을 확인하세요.")
         if network:
@@ -134,31 +157,29 @@ class ManagedVault(WebVault):
         now = int(time.time())
         if expires is not None and not now < expires <= 253402300799:
             raise WebError("미래 만료 시각을 지정하세요.")
-        with self.transaction() as db:
-            self.authorized(db, token, fresh=True)
-            item = self.item(db, ident)
-            if db.execute("SELECT 1 FROM service_keys WHERE operation=?", (operation,)).fetchone():
-                raise WebError("이미 처리된 발급 요청입니다. 키 목록을 확인하세요.", 409)
-            if replace:
-                self._revoke(db, ident, replace, now)
-            cid, skey = secrets.token_hex(16), secrets.token_urlsafe(32)
-            db.execute(
-                """INSERT INTO service_keys(cid,verifier,service,item_id,profile,issued,expires,network,operation)
-                VALUES (?,?,?,?,?,?,?,?,?)""",
-                (
-                    cid,
-                    digest(skey),
-                    service,
-                    ident if item["kind"] != "profile" else None,
-                    item["alias"] if item["kind"] == "profile" else None,
-                    now,
-                    expires,
-                    network or None,
-                    operation,
-                ),
-            )
-            self._audit(db, "client.rotate" if replace else "client.issue", "ok", cid, ident)
-            return cid, skey
+        ident = item["id"]
+        if db.execute("SELECT 1 FROM service_keys WHERE operation=?", (operation,)).fetchone():
+            raise WebError("이미 처리한 요청입니다. 보관함에서 항목을 확인하세요.", 409)
+        if replace:
+            self._revoke(db, ident, replace, now)
+        cid, skey = secrets.token_hex(16), secrets.token_urlsafe(32)
+        db.execute(
+            """INSERT INTO service_keys(cid,verifier,service,item_id,profile,issued,expires,network,operation)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (
+                cid,
+                digest(skey),
+                service,
+                ident if item["kind"] != "profile" else None,
+                item["alias"] if item["kind"] == "profile" else None,
+                now,
+                expires,
+                network or None,
+                operation,
+            ),
+        )
+        self._audit(db, "client.rotate" if replace else "client.issue", "ok", cid, ident)
+        return cid, skey
 
     def _revoke(self, db, ident, cid, now):
         item = self.item(db, ident)
@@ -237,8 +258,6 @@ class ManagedVault(WebVault):
         return super().read(cid, skey, identifier)
 
     def change_password(self, token, password):
-        if not 12 <= len(password) <= 256:
-            raise WebError("새 비밀번호는 12~256자로 입력하세요.")
         with self.transaction() as db:
             self.authorized(db, token, fresh=True)
             encoded = hash_password(password)

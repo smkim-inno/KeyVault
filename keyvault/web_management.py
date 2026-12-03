@@ -103,6 +103,44 @@ def management_routes(app, vault, signed_in):
     def utc_input(stamp):
         return datetime.fromtimestamp(stamp, UTC).strftime("%Y-%m-%dT%H:%M")
 
+    def key_expiry():
+        if request.form.get("unlimited") == "on":
+            return None
+        value = request.form.get("expires")
+        if value is None:
+            return int(time.time()) + 30 * 86400
+        try:
+            return int(datetime.strptime(value, "%Y-%m-%dT%H:%M").replace(tzinfo=UTC).timestamp())
+        except (ValueError, OSError, OverflowError):
+            raise WebError("UTC 만료 일시를 입력하거나 무기한을 선택하세요.") from None
+
+    @app.route("/items/new", methods=["GET", "POST"])
+    def new_item():
+        if request.method == "GET":
+            return render_template("new.html", operation=secrets.token_hex(16))
+        values = item_form()
+        expires = key_expiry()
+        fresh()
+        try:
+            ident, cid, skey = vault.add_with_key(
+                g.token,
+                values,
+                expires,
+                request.form.get("network", "").strip(),
+                request.form.get("operation", ""),
+            )
+        except sqlite3.IntegrityError:
+            raise WebError("이미 사용 중인 별칭입니다. 보관함에서 등록된 항목을 확인하세요.", 409) from None
+        return render_template(
+            "once.html",
+            title="인증정보 등록 완료",
+            item_name=values[0],
+            values=[("cid", cid), ("skey", skey)],
+            call_path="/api/v1/secrets/" + (values[2] or ident),
+            expires=expires,
+            back=url_for("index") + "#item-" + ident,
+        )
+
     @app.route("/items/<ident>/edit", methods=["GET", "POST"])
     def edit_item(ident):
         with vault.transaction() as db:
@@ -165,18 +203,7 @@ def management_routes(app, vault, signed_in):
         if request.form.get("action") == "revoke":
             vault.revoke_key(g.token, ident, request.form.get("cid", ""))
             return redirect(url_for("service_keys", ident=ident), 303)
-        try:
-            expires = (
-                None
-                if request.form.get("unlimited") == "on"
-                else int(
-                    datetime.strptime(request.form.get("expires", ""), "%Y-%m-%dT%H:%M")
-                    .replace(tzinfo=UTC)
-                    .timestamp()
-                )
-            )
-        except (ValueError, OSError, OverflowError):
-            raise WebError("UTC 만료 일시를 입력하거나 무기한을 선택하세요.") from None
+        expires = key_expiry()
         cid, skey = vault.issue_key(
             g.token,
             ident,
@@ -191,6 +218,8 @@ def management_routes(app, vault, signed_in):
             title="서비스 키 발급 완료",
             values=[("cid", cid), ("skey", skey)],
             call_path="/api/v1/secrets/" + (item["alias"] or ident),
+            expires=expires,
+            item_name=item["name"],
             back=url_for("service_keys", ident=ident),
         )
 
