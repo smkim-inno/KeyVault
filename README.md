@@ -52,6 +52,18 @@ curl --fail --silent http://127.0.0.1:18080/health
 
 `GET /health`는 DB와 마스터키의 검증값이 일치하면 HTTP 200과 `{"status":"ready"}`를 반환한다. 도메인을 연결할 때는 기존 데이터·키 경로와 실행 UID/GID를 유지하고, `.env`의 `COMPOSE_FILE`을 `compose.yaml`로 바꾼 뒤 `VAULT_DOMAIN`을 설정한다. 기본 HTTPS 구성은 프록시를 통해 API에 연결한다.
 
+### 내부 IP로 HTTPS 연결
+
+Linux 서버의 기존 `.env`에서 다음 세 값을 설정한다. `192.0.2.10`은 문서용 예시이며 실제 개발 서버 IP를 넣는다.
+
+```dotenv
+COMPOSE_FILE=compose.bootstrap.yaml:compose.lan.yaml
+KEYVAULT_LAN_IP=192.0.2.10
+KEYVAULT_HTTPS_PORT=18443
+```
+
+`docker compose up -d lan-proxy`로 내부 CA를 사용하는 HTTPS 프록시를 시작한다. Caddy 데이터 볼륨이 인증서 재발급과 컨테이너 재생성 사이에 CA를 유지한다. 서버의 신뢰된 관리 연결을 통해 `docker compose exec -T lan-proxy cat /data/caddy/pki/authorities/local/root.crt`로 **공개 루트 인증서**를 가져온다. Windows 실행기의 `runner.toml`에서 `ca_file`은 이 PEM 파일의 절대 경로로, `vault_url`은 `https://192.0.2.10:18443` 형식으로 설정한다. 개발 프로필의 `health_url`은 같은 주소의 `/health`다.
+
 ### 도메인과 HTTPS 프록시를 함께 설치
 
 Linux 호스트의 Docker Compose 프로젝트 디렉터리에서 실행한다. 아래 도메인은 예시다. Caddy가 인증서를 받을 수 있도록 실제 DNS와 80/443 연결을 준비하거나 기존 HTTPS 프록시를 사용한다.
@@ -95,6 +107,8 @@ python -m pip install ".[desktop]"
 keyvault pair dev
 keyvault pair prod
 ```
+
+로컬 등록 도구가 발급받은 비밀키를 프로세스 간 파이프로 전달할 때는 `keyvault pair dev --skey-stdin`을 사용한다. 이 옵션은 키 하나를 읽어 같은 OS 자격 증명 저장소에 등록한다.
 
 AI에는 설치된 실행기의 환경 지정 배포 명령을 연결한다. AI의 일반 셸에서 비밀키 접근도 차단하려면 실행기 전용 OS 계정과 운영자가 관리하는 설정을 사용하고, AI에는 그 계정에서 두 배포 명령만 호출할 권한을 준다. 동일 계정에서 임의 명령을 실행할 수 있으면 그 계정의 자격 증명에도 접근할 수 있다.
 

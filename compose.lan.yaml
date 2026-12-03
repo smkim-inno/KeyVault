@@ -1,0 +1,17 @@
+services:
+  lan-proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      KEYVAULT_LAN_IP: ${KEYVAULT_LAN_IP:?set the development server IP}
+    ports:
+      - "${KEYVAULT_LAN_IP:?set the development server IP}:${KEYVAULT_HTTPS_PORT:-18443}:443"
+    volumes:
+      - ./Caddyfile.lan:/etc/caddy/Caddyfile:ro
+      - lan_caddy_data:/data
+      - lan_caddy_config:/config
+    networks: [backend]
+
+volumes:
+  lan_caddy_data: {}
+  lan_caddy_config: {}

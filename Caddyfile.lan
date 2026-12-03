@@ -1,0 +1,10 @@
+{
+    auto_https disable_redirects
+    default_sni {$KEYVAULT_LAN_IP}
+    skip_install_trust
+}
+
+https://{$KEYVAULT_LAN_IP} {
+    tls internal
+    reverse_proxy api:8080
+}

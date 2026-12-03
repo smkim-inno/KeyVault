@@ -153,6 +153,23 @@ class QuietHandler(WSGIRequestHandler):
         pass
 
 
+class PairingInputTests(unittest.TestCase):
+    def test_only_accepts_one_key_from_a_pipe(self):
+        for payload, valid in [(b"A" * 43 + b"\r\n", True), (b"B" * 44, False)]:
+            read_fd, write_fd = os.pipe()
+            with os.fdopen(write_fd, "wb") as writer:
+                writer.write(payload)
+            with os.fdopen(read_fd, "r") as reader, patch.object(deploy.sys, "stdin", reader):
+                if valid:
+                    self.assertEqual(deploy.pairing_secret(True), "A" * 43)
+                else:
+                    with self.assertRaises(deploy.DeploymentError):
+                        deploy.pairing_secret(True)
+        with tempfile.TemporaryFile("w+") as file, patch.object(deploy.sys, "stdin", file):
+            with self.assertRaises(deploy.DeploymentError):
+                deploy.pairing_secret(True)
+
+
 class DeploymentTests(unittest.TestCase):
     def setUp(self):
         logger = logging.getLogger("keyvault.test.ssh")

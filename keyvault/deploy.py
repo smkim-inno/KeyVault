@@ -8,6 +8,7 @@ import os
 import re
 import shlex
 import ssl
+import stat
 import sys
 import time
 import tomllib
@@ -99,7 +100,23 @@ def read_config(target, config_path):
     return config["vault_url"].rstrip("/"), cid, alias, context
 
 
-def desktop_key(target, vault_url, cid, *, save=False):
+def pairing_secret(from_pipe):
+    if from_pipe:
+        if not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode):
+            raise DeploymentError("pair", "--skey-stdin에는 파이프로 발급받은 키를 전달하세요.")
+        value = sys.stdin.buffer.read(46).removesuffix(b"\n").removesuffix(b"\r")
+        if not re.fullmatch(rb"[A-Za-z0-9_-]{43}", value):
+            raise DeploymentError("pair", "발급받은 skey 형식을 확인하세요.")
+        return value.decode("ascii")
+    if not sys.stdin.isatty():
+        raise DeploymentError("pair", "비밀키 등록에는 대화형 터미널이 필요합니다.")
+    value = getpass.getpass("KeyVault skey: ")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        raise DeploymentError("pair", "발급받은 skey 형식을 확인하세요.")
+    return value
+
+
+def desktop_key(target, vault_url, cid, *, save=False, from_pipe=False):
     # Select an OS-protected backend explicitly; do not discover third-party stores.
     try:
         if os.name == "nt":
@@ -109,12 +126,7 @@ def desktop_key(target, vault_url, cid, *, save=False):
         backend = Backend()
         service = f"KeyVault deploy {vault_url} {target} {cid}"
         if save:
-            if not sys.stdin.isatty():
-                raise DeploymentError("pair", "비밀키 등록에는 대화형 터미널이 필요합니다.")
-            skey = getpass.getpass("KeyVault skey: ")
-            if not re.fullmatch(r"[A-Za-z0-9_-]{43}", skey):
-                raise DeploymentError("pair", "발급받은 skey 형식을 확인하세요.")
-            backend.set_password(service, cid, skey)
+            backend.set_password(service, cid, pairing_secret(from_pipe))
             return None
         return backend.get_password(service, cid)
     except DeploymentError:
@@ -246,13 +258,15 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="keyvault")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("deploy", help="지정 환경에 배포").add_argument("target", choices=TARGETS)
-    commands.add_parser("pair", help="실행기 OS 저장소에 skey 등록").add_argument("target", choices=TARGETS)
+    pair = commands.add_parser("pair", help="실행기 OS 저장소에 skey 등록")
+    pair.add_argument("target", choices=TARGETS)
+    pair.add_argument("--skey-stdin", action="store_true", help="비밀키 한 개를 파이프에서 읽기")
     args = parser.parse_args(argv)
     path = Path(os.environ.get("KEYVAULT_RUNNER_CONFIG", str(Path.home() / ".keyvault" / "runner.toml")))
     try:
         if args.action == "pair":
             vault, cid, _, _ = read_config(args.target, path)
-            desktop_key(args.target, vault, cid, save=True)
+            desktop_key(args.target, vault, cid, save=True, from_pipe=args.skey_stdin)
             print(json.dumps({"target": args.target, "result": "paired"}))
             return 0
         result = deploy(args.target, path)
