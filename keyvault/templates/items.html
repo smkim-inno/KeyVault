@@ -8,10 +8,16 @@
   <div class="library">
     <div class="library-top"><h2>전체 항목 <span class="count">{{ items|length }}</span></h2>
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="이름 또는 유형 검색" aria-label="이름 또는 유형 검색"></label></div>
-    {% if items %}<div class="table-head"><span>이름</span><span>유형</span><span>등록일 (UTC)</span><span></span></div>{% endif %}
+    {% if items %}
+    <div class="share-bar" data-share-bar hidden>
+      <label class="pick"><input type="checkbox" data-pick-visible> 현재 목록 선택</label>
+      <div><span data-picked-count aria-live="polite">0개 선택</span>
+        <button class="view" type="button" data-open-share disabled>선택 항목 TXT 받기</button></div>
+    </div>
+    <div class="table-head"><span>이름</span><span>유형</span><span>등록일 (UTC)</span><span></span></div>{% endif %}
     {% for item in items %}
     <article class="item" id="item-{{ item.id }}" data-name="{{ item.name }}" data-filter="{{ item.alias or '' }} {{ item.tags }}" data-kind="{{ types.get(item.kind, '배포 프로필') }}" {% if item.kind in ['server','ssh','linux','windows'] %}data-server-item{% endif %}>
-      <span class="item-name"><span class="item-icon" aria-hidden="true">{{ {'web':'W','api_key':'{}','server':'>_','profile':'>_','database':'DB','env':'$','file':'F'}.get(item.kind,'K') }}</span><strong>{{ item.name }}</strong></span>
+      <span class="item-name"><input type="checkbox" data-pick-item value="{{ item.id }}|{{ item.revision }}" aria-label="{{ item.name }} 선택" hidden><span class="item-icon" aria-hidden="true">{{ {'web':'W','api_key':'{}','server':'>_','profile':'>_','database':'DB','env':'$','file':'F'}.get(item.kind,'K') }}</span><strong>{{ item.name }}</strong></span>
       <span class="kind">{{ types.get(item.kind, '배포 프로필') }}</span>
       <time>{{ item.created|registered_date if item.created else '—' }}</time>
       <div class="row-actions"><button class="view" data-open="{{ item.id }}">값 보기</button><a class="view" href="{{ url_for('service_keys',ident=item.id) }}">키 관리</a><a class="view" href="{{ url_for('edit_item',ident=item.id) }}">수정</a></div>
@@ -20,6 +26,20 @@
     <p id="no-results" class="empty" hidden>검색 결과가 없습니다.</p>
   </div>
 </section>
+{% if items %}
+<dialog id="share-dialog" aria-labelledby="share-title"><div class="dialog-head"><h2 id="share-title">선택 항목 TXT 받기</h2>
+  <button class="close" type="button" data-close-share aria-label="닫기">×</button></div>
+  <form class="stack" action="{{ url_for('share_txt') }}" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}">
+    <ul class="share-selection" aria-label="공유할 항목"></ul>
+    <label>수신 서비스<select name="recipient"><option value="">목록만 전달 · 기존 항목별 키 사용</option>
+      {% for r in recipients %}<option value="{{ r.cid }}">{{ r.service }} · {{ r.item_name }} ({{ r.cid[-8:] }})</option>{% endfor %}
+    </select></label>
+    <small data-share-hint>TXT에 항목 이름과 API 조회 주소를 담습니다.</small>
+    <label data-share-password hidden>현재 관리자 비밀번호<input type="password" name="auth_password" autocomplete="current-password" maxlength="256" disabled></label>
+    <p class="error" data-share-error role="alert" hidden></p>
+    <button class="primary" type="submit">TXT 다운로드</button>
+  </form></dialog><script defer src="{{ url_for('static', filename='share.js') }}"></script>{% endif %}
 <dialog id="detail" aria-labelledby="detail-title"><div class="dialog-head"><div><span class="eyebrow">보관함 / 원문 열람</span><h2 id="detail-title">인증정보</h2></div><button type="button" class="close" aria-label="닫기">×</button></div>
   <p class="error" id="view-error" role="alert" hidden></p>
   <form id="reauth" class="stack" hidden><p class="lead">비밀번호를 다시 입력하면 이 세션에서 5분 동안 원문을 확인할 수 있습니다.</p>

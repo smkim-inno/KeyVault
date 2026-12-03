@@ -6,6 +6,11 @@
 <dl><dt>cid</dt><dd>{{ k.cid }}</dd><dt>만료</dt><dd>{{ k.expires|utc_time if k.expires else '무기한' }}</dd>{% if k.network %}<dt>허용 IP</dt><dd>{{ k.network }}</dd>{% endif %}<dt>마지막 사용</dt><dd>{{ k.used|utc_time }}</dd></dl>
 {% if not k.revoked %}<details><summary>이 키 폐기</summary><form method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="revoke"><input type="hidden" name="cid" value="{{ k.cid }}">{% include 'fresh.html' %}<button class="secondary">이 서비스의 접근 차단</button></form></details>{% endif %}</article>
 {% else %}<p>아직 발급한 키가 없습니다.</p>{% endfor %}</section>
+{% if shares %}<section class="edit-card"><h2>TXT로 공유한 서비스</h2>
+{% for s in shares %}<form method="post" class="key-entry stack"><strong>{{ s.service }} · {{ s.cid[-8:] }}</strong>
+  <span>공유 만료 · {{ s.expires|utc_time }}</span><input type="hidden" name="csrf" value="{{ csrf }}">
+  <input type="hidden" name="action" value="revoke_share"><input type="hidden" name="share_id" value="{{ s.id }}">
+  {% include 'fresh.html' %}<button class="view">이 항목 공유 해제</button></form>{% endfor %}</section>{% endif %}
 <details class="edit-card" {% if not keys %}open{% endif %}><summary>{{ '키 추가 또는 교체 · TXT 받기' if keys else '이 항목의 키 받기' }}</summary>
 <p>발급 직후 접속 정보 TXT를 내려받을 수 있습니다.</p>
 <form method="post" class="stack"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="operation" value="{{ operation }}"><input type="hidden" name="revision" value="{{ item.revision }}">

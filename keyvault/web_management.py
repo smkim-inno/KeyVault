@@ -11,6 +11,7 @@ from urllib.parse import urlencode, urlsplit
 import segno
 from flask import g, jsonify, redirect, render_template, request, send_file, url_for
 
+from . import sharing
 from .profile import ALIAS, valid_host
 from .web_store import TYPES, WebError
 
@@ -372,14 +373,39 @@ def management_routes(app, vault, signed_in):
         code = vault.launch(g.token, ident, request.form.get("revision", type=int), target)
         return render_template("launch.html", target=target, launch_url=f"keyvault-deploy://{target}/{code}")
 
+    @app.post("/items/share.txt")
+    def share_txt():
+        cid = request.form.get("recipient", "")
+        if cid:
+            fresh()
+        manifest = sharing.export_items(
+            vault, g.token, request.form.getlist("item"), cid, request.form.get("operation", "")
+        )
+        for entry in manifest["items"]:
+            entry["api_url"] = "https://" + request.host + entry["api_path"]
+        raw = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode()
+        return send_file(
+            io.BytesIO(raw),
+            mimetype="text/plain",
+            as_attachment=True,
+            download_name="keyvault-items.txt",
+            etag=False,
+        )
+
     @app.route("/items/<ident>/keys", methods=["GET", "POST"])
     def service_keys(ident):
         with vault.transaction() as db:
             item = vault.item(db, ident)
             keys = vault.keys_for(db, item)
+            grants = sharing.shares_for(db, item) if request.method == "GET" else []
         if request.method == "GET":
-            return render_template("keys.html", item=item, keys=keys, operation=secrets.token_hex(16))
+            return render_template(
+                "keys.html", item=item, keys=keys, shares=grants, operation=secrets.token_hex(16)
+            )
         fresh()
+        if request.form.get("action") == "revoke_share":
+            sharing.revoke(vault, g.token, ident, request.form.get("share_id", ""))
+            return redirect(url_for("service_keys", ident=ident), 303)
         if request.form.get("action") == "revoke":
             vault.revoke_key(g.token, ident, request.form.get("cid", ""))
             return redirect(url_for("service_keys", ident=ident), 303)

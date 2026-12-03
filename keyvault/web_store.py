@@ -92,6 +92,13 @@ class WebVault(Store):
                     network TEXT, operation TEXT NOT NULL UNIQUE, owner INTEGER NOT NULL DEFAULT 1,
                     CHECK ((item_id IS NULL) <> (profile IS NULL)));
                 CREATE INDEX IF NOT EXISTS service_scope ON service_keys(item_id,profile);
+                CREATE TABLE IF NOT EXISTS item_shares (
+                    id TEXT PRIMARY KEY, operation TEXT NOT NULL, recipient TEXT NOT NULL REFERENCES service_keys(cid) ON DELETE CASCADE,
+                    item_id TEXT REFERENCES web_items(id) ON DELETE CASCADE, profile TEXT REFERENCES profiles(alias) ON DELETE CASCADE,
+                    revision TEXT NOT NULL, source_revision TEXT NOT NULL, expires INTEGER NOT NULL, revoked INTEGER,
+                    CHECK ((item_id IS NULL) != (profile IS NULL)));
+                CREATE INDEX IF NOT EXISTS item_shares_operation ON item_shares(operation);
+                CREATE INDEX IF NOT EXISTS item_shares_item ON item_shares(item_id,profile);
                 CREATE TABLE IF NOT EXISTS deploy_launches (
                     verifier BLOB PRIMARY KEY, session BLOB NOT NULL REFERENCES web_sessions(token) ON DELETE CASCADE,
                     item_id TEXT NOT NULL REFERENCES web_items(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
@@ -249,8 +256,9 @@ class WebVault(Store):
     def items(self):
         with closing(self._connect()) as db:
             db.row_factory = sqlite3.Row
-            return db.execute("""SELECT id,name,kind,created,alias,tags FROM web_items UNION ALL
-                SELECT 'profile-' || alias,alias,'profile',0,alias,'' FROM profiles
+            db.create_function("profile_revision", 1, lambda blob: hashlib.sha256(blob).hexdigest())
+            return db.execute("""SELECT id,name,kind,created,alias,tags,revision FROM web_items WHERE owner=1 UNION ALL
+                SELECT 'profile-' || alias,alias,'profile',0,alias,'',profile_revision(payload) FROM profiles WHERE owner=1
                 ORDER BY created DESC,name""").fetchall()
 
     def reveal(self, token, ident):

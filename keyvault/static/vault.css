@@ -43,6 +43,12 @@ dt{color:var(--muted);font-size:12px;margin:15px 0 5px}dd{margin:0;background:#f
 .bar-inner nav{display:flex;gap:15px;font-size:14px;color:#e3ece3}
 .row-actions{display:flex;flex-wrap:nowrap;gap:6px;justify-content:flex-end;white-space:nowrap}
 .row-actions .view{flex:none}
+.share-bar,.share-bar>div,.pick{display:flex;align-items:center;gap:10px}
+.share-bar{padding:10px clamp(15px,3vw,25px);border-top:1px solid var(--rule);justify-content:space-between;flex-wrap:wrap}
+.share-bar span,.pick{font-size:13px}.pick{cursor:pointer}.share-bar .view:disabled{opacity:.55;cursor:default}
+.pick input,.item-name input[type=checkbox]{width:16px;height:16px;flex:none;margin:0;accent-color:var(--green)}
+.share-selection{margin:0;padding-left:22px;max-height:9em;overflow:auto;overflow-wrap:anywhere}
+.item:has([data-pick-item]:checked){background:#f3f6ef}
 .deploy-settings{border-top:1px solid var(--rule);padding-top:16px}
 .deploy-settings fieldset{margin:14px 0 0;min-width:0;border:1px solid var(--rule);border-radius:8px;padding:16px}
 .edit-card + .edit-card{margin-top:18px}

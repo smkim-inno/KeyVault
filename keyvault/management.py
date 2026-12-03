@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 
+from . import sharing
 from .profile import server_profile
 from .store import audit_peer
 from .web_store import (
@@ -308,7 +309,7 @@ class ManagedVault(WebVault):
             self.authorized(db, token, fresh=True)
             self._revoke(db, ident, cid, int(time.time()))
 
-    def program_read(self, cid, skey, identifier, peer):
+    def program_read(self, cid, skey, identifier, peer, share_id=None):
         with self.transaction() as db:
             key = db.execute("SELECT * FROM service_keys WHERE cid=? AND owner=1", (cid,)).fetchone()
             if key:
@@ -326,20 +327,27 @@ class ManagedVault(WebVault):
                     return 403, None
                 ident = key["item_id"] or "profile-" + key["profile"]
                 item = self.item(db, ident)
+                if share_id is not None:
+                    item = sharing.granted_item(self, db, share_id, key, item, identifier)
+                    if not item:
+                        self._audit(db, "share.read", "denied", cid)
+                        return 404, None
+                    ident = item["id"]
                 alias = item["alias"] or ident
                 if identifier is not None and identifier not in (ident, alias):
                     self._audit(db, "secret.read", "denied", cid)
                     return 404, None
-                kind = "ssh" if key["profile"] else item["kind"]
+                profile = item["kind"] == "profile"
+                kind = "ssh" if profile else item["kind"]
                 meta = {
-                    "id": alias if key["profile"] else ident,
+                    "id": alias if profile else ident,
                     "alias": alias,
                     "name": item["name"],
                     "type": kind,
                 }
                 if identifier is None:
                     payload = {"items": [meta]}
-                elif key["profile"]:
+                elif profile:
                     row = db.execute("SELECT target,payload FROM profiles WHERE alias=?", (alias,)).fetchone()
                     payload = dict(
                         meta,
@@ -354,12 +362,18 @@ class ManagedVault(WebVault):
                 db.execute("UPDATE service_keys SET used=? WHERE cid=?", (now, cid))
                 self._audit(
                     db,
-                    "secret.list" if identifier is None else "secret.read",
+                    "share.read"
+                    if share_id is not None
+                    else "secret.list"
+                    if identifier is None
+                    else "secret.read",
                     "ok",
                     cid,
                     ident,
                 )
                 return 200, payload
+        if share_id is not None:
+            return 401, None
         return super().read(cid, skey, identifier)
 
     def change_password(self, token, password):

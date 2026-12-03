@@ -53,7 +53,8 @@ def application(store):
             try:
                 cid, skey = match.groups() if match else ("", "")
                 if access.allowed(peer):
-                    status, payload = vault.program_read(cid, skey, path[len(prefix):] or None, peer)
+                    status, payload = vault.program_read(cid, skey, path[len(prefix):] or None, peer,
+                                                        environ.get("HTTP_X_KEYVAULT_SHARE"))
                 else:
                     status = 429
             except (sqlite3.Error, OSError, ValueError, InvalidTag):

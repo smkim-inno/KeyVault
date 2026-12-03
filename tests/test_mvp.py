@@ -227,6 +227,120 @@ class MvpFlows(unittest.TestCase):
     def unlock(self):
         self.assertEqual(self.post("/unlock", {"password": self.password}).status_code, 204)
 
+    def test_multi_item_txt_and_recipient_bound_access(self):
+        first, second, third = (self.add(alias) for alias in ("app", "cache", "unlisted"))
+        pair = self.issue(first, network="127.0.0.1/32")
+        other = self.issue(third)
+        fields = {"item": [first + "|1", second + "|1"], "operation": secrets.token_hex(16)}
+
+        def download(**overrides):
+            return self.post("/items/share.txt", dict(fields, **overrides))
+
+        def read(item, share, keys=pair, addr="127.0.0.1"):
+            return self.api(keys, "/" + item, REMOTE_ADDR=addr, HTTP_X_KEYVAULT_SHARE=share)
+
+        with self.vault.transaction() as db:
+            db.execute("UPDATE web_sessions SET unlock_until=0")
+        self.assertEqual(self.client.post("/items/share.txt", data=fields).status_code, 403)
+        reference = download()
+        self.assertEqual(reference.status_code, 200)
+        self.assertIn("keyvault-items.txt", reference.headers["Content-Disposition"])
+        self.assertEqual(reference.headers["Cache-Control"], "no-store")
+        self.assertEqual([v["id"] for v in json.loads(reference.data)["items"]], [first, second])
+        self.assertNotIn("X-KeyVault-Share", reference.text)
+        self.assertEqual(download(recipient=pair[0]).status_code, 428)
+        self.unlock()
+        for entries in (
+            [],
+            [first + "|1", first + "|1"],
+            [first + "|1", second + "|2"],
+            [first + "|1", "missing|1"],
+        ):
+            self.assertGreaterEqual(download(item=entries, recipient=pair[0]).status_code, 400)
+        with self.vault.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM item_shares").fetchone()[0], 0)
+        result = download(recipient=pair[0])
+        self.assertEqual(result.status_code, 200)
+        info = json.loads(result.data)
+        self.assertEqual(info["recipient_cid"], pair[0])
+        self.assertLessEqual(info["expires"], int(time.time()) + 86400)
+        self.assertNotIn(pair[1], result.text)
+        self.assertNotIn("fixture-db-value", result.text)
+        self.assertNotIn(third, result.text)
+        self.assertEqual(download(recipient=pair[0]).status_code, 409)
+        target = info["items"][1]
+        share = target["headers"]["X-KeyVault-Share"]
+        self.assertEqual(target["api_url"], "https://localhost/api/v1/secrets/" + second)
+        self.assertEqual(self.api(pair, "/" + second, REMOTE_ADDR="127.0.0.1").status_code, 404)
+        self.assertEqual(read(second, share).json["data"]["secret"], "fixture-db-value")
+        self.assertEqual(read(second, share, addr="192.0.2.2").status_code, 403)
+        self.assertEqual(read(second, share, keys=other).status_code, 404)
+        self.assertEqual(read(third, share).status_code, 404)
+        self.assertEqual(read(second, share, keys=(pair[0], "x" * 43)).status_code, 401)
+        self.assertEqual(
+            self.api(pair, REMOTE_ADDR="127.0.0.1", HTTP_X_KEYVAULT_SHARE=share).status_code, 404
+        )
+        self.assertIn("TXT로 공유한 서비스", self.client.get("/items/" + second + "/keys").text)
+        self.assertEqual(
+            self.post("/items/" + third + "/keys", {"action": "revoke_share", "share_id": share}).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.post(
+                "/items/" + second + "/keys", {"action": "revoke_share", "share_id": share}
+            ).status_code,
+            303,
+        )
+        self.assertEqual(read(second, share).status_code, 404)
+        own = info["items"][0]["headers"]["X-KeyVault-Share"]
+        self.assertEqual(read(first, own).status_code, 200)
+        with self.vault.transaction() as db:
+            db.execute("UPDATE item_shares SET expires=0 WHERE id=?", (own,))
+        self.assertEqual(read(first, own).status_code, 404)
+        again = download(recipient=pair[0], operation=secrets.token_hex(16))
+        renewed = json.loads(again.data)["items"][1]["headers"]["X-KeyVault-Share"]
+        self.assertEqual(read(second, renewed).status_code, 200)
+        self.assertEqual(
+            self.post("/items/" + first + "/keys", {"action": "revoke", "cid": pair[0]}).status_code, 303
+        )
+        self.assertEqual(read(second, renewed).status_code, 401)
+
+    def test_share_profiles_keep_environment_and_revision_scope(self):
+        app_id = self.add()
+        dev = self.issue("profile-legacy")
+        self.vault.put_profile(dict(self.profile, alias="live", target="prod"), "test-live")
+        rows = {row["id"]: str(row["revision"]) for row in self.vault.items()}
+
+        def share(*idents):
+            return self.post(
+                "/items/share.txt",
+                {
+                    "item": [i + "|" + rows[i] for i in idents],
+                    "recipient": dev[0],
+                    "operation": secrets.token_hex(16),
+                },
+            )
+
+        self.assertEqual(share(app_id, "profile-live").status_code, 409)
+        result = share(app_id, "profile-legacy")
+        self.assertEqual(result.status_code, 200)
+        entries = json.loads(result.data)["items"]
+
+        def read(entry):
+            return self.api(
+                dev,
+                "/" + entry["api_path"].split("/")[-1],
+                HTTP_X_KEYVAULT_SHARE=entry["headers"]["X-KeyVault-Share"],
+            )
+
+        self.assertEqual(read(entries[0]).json["type"], "database")
+        self.assertEqual(read(entries[1]).json["data"]["target"], "dev")
+        with self.vault.transaction() as db:
+            db.execute("UPDATE web_items SET revision=revision+1 WHERE id=?", (app_id,))
+        self.assertEqual(read(entries[0]).status_code, 404)
+        self.vault.put_profile(self.profile, "changed-fixture-password")
+        self.assertEqual(read(entries[1]).status_code, 404)
+
     def test_scoped_full_lifecycle(self):
         ident = self.add()
         route = "/items/" + ident

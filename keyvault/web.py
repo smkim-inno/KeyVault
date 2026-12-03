@@ -20,6 +20,7 @@ from flask import (
     url_for,
 )
 
+from . import sharing
 from .management import ManagedVault
 from .web_management import management_routes
 from .web_store import PASSWORD_MIN_LENGTH, TOKEN, TYPES, WebError
@@ -172,7 +173,9 @@ def create_web(store):
     def index():
         if not g.admin:
             return redirect(url_for("login" if vault.initialized() else "setup"), 303)
-        return render_template("items.html", items=vault.items())
+        with vault.transaction() as db:
+            recipients = sharing.recipients(db)
+        return render_template("items.html", items=vault.items(), recipients=recipients, operation=secrets.token_hex(16))
 
     @app.post("/unlock")
     def unlock():
