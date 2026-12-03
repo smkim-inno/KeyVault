@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+build/
+dist/
+.env
+runner.toml
+profile.json
+!/examples/runner.toml
+!/examples/profile.json
+/KeyVault_Development_Specification.md
+/devtest-*/
+master.key
+vault.db
+vault.db-*

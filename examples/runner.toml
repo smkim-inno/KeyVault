@@ -1,0 +1,10 @@
+vault_url = "https://vault.example.com"
+# Internal CA, when needed: ca_file = "/absolute/path/to/ca.pem"
+
+[dev]
+alias = "myapp-dev"
+cid = "replace-with-issued-dev-cid"
+
+[prod]
+alias = "myapp-prod"
+cid = "replace-with-issued-prod-cid"

@@ -1,0 +1,14 @@
+services:
+  api:
+    extends:
+      file: compose.app.yaml
+      service: api
+    ports:
+      - "127.0.0.1:${KEYVAULT_LOCAL_PORT:-18080}:8080"
+  admin:
+    extends:
+      file: compose.app.yaml
+      service: admin
+
+networks:
+  backend: {}

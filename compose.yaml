@@ -1,0 +1,29 @@
+services:
+  api:
+    extends:
+      file: compose.app.yaml
+      service: api
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    environment:
+      VAULT_DOMAIN: ${VAULT_DOMAIN:?set the public DNS name}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks: [frontend, backend]
+  admin:
+    extends:
+      file: compose.app.yaml
+      service: admin
+networks:
+  frontend: {}
+  backend:
+    internal: true
+volumes:
+  caddy_data: {}
+  caddy_config: {}

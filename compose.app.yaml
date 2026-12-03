@@ -1,0 +1,40 @@
+x-app: &app
+  build: .
+  image: ${KEYVAULT_IMAGE:-knp-keyvault:local}
+  user: ${KEYVAULT_RUNTIME_USER:-10001:10001}
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  environment: &settings
+    KEYVAULT_DB_PATH: /data/vault.db
+    KEYVAULT_MASTER_KEY_FILE: /keys/master.key
+
+services:
+  api:
+    <<: *app
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8080/health', timeout=3).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 8s
+      retries: 3
+    environment:
+      <<: *settings
+      KEYVAULT_BIND: 0.0.0.0
+    volumes:
+      - ${KEYVAULT_STATE_DIR:?set a private data directory}:/data
+      - ${KEYVAULT_KEY_DIR:?set a separate private key directory}:/keys:ro
+    networks: [backend]
+  admin:
+    <<: *app
+    profiles: [setup]
+    entrypoint: [keyvault-admin]
+    network_mode: none
+    volumes:
+      - ${KEYVAULT_STATE_DIR:?set a private data directory}:/data
+      - ${KEYVAULT_KEY_DIR:?set a separate private key directory}:/keys
+
+networks:
+  backend:
+    internal: true
