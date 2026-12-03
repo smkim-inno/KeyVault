@@ -1,5 +1,8 @@
 services:
   api:
+    build:
+      context: .
+      target: tested-dev
     environment:
       KEYVAULT_PROXY_HOST: lan-proxy
   lan-proxy:

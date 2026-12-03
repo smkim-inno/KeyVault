@@ -205,6 +205,8 @@ keyvault deploy dev
 
 ## 검증
 
+내부 IP용 Compose 구성은 개발 서버에서 이미지를 빌드할 때 별도 Linux 단계에서 웹 보관함과 CLI 테스트를 실행한다. 해당 단계는 임시 DB와 테스트 키를 사용한다. 테스트에 성공해야 새 컨테이너를 기동하며, 최종 서비스 이미지에는 서버 의존성만 포함된다.
+
 ```sh
 python -m pip install ".[server,runner]"
 python -m unittest discover -s tests -v

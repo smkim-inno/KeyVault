@@ -7,3 +7,5 @@
 !keyvault/static/
 !keyvault/static/*.css
 !keyvault/static/*.js
+!tests/
+!tests/test_*.py
