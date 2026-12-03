@@ -50,7 +50,32 @@ git -c rebase.autoStash=false pull --ff-only --no-rebase origin "refs/heads/$2" 
 commit=$(git rev-parse --verify HEAD) || exit 24
 test "$commit" = "$(git rev-parse --verify FETCH_HEAD)" || exit 24
 printf 'commit %s\nbuild\n' "$commit"
-docker compose build </dev/null >/dev/null 2>&1 || exit 25
+report=$(
+  { BUILDKIT_PROGRESS=plain docker compose build </dev/null 2>&1 && rc=0 || rc=$?
+    printf '\nKV_BUILD_STATUS %s\n' "$rc"
+  } | awk '
+    BEGIN { rc=1; phase="build"; testcase="-"; location="-"; error="-" }
+    /RUN pip install/ {phase="dependencies"}
+    /RUN python -m unittest/ {phase="tests"}
+    /(ERROR|FAIL): test_[a-z0-9_]+/ {
+      match($0,/test_[a-z0-9_]+/); testcase=substr($0,RSTART,RLENGTH)
+    }
+    /File "\/opt\/keyvault\/(keyvault|tests)\/[a-z0-9_]+\.py", line [0-9]+/ {
+      match($0,/[a-z0-9_]+\.py", line [0-9]+/); location=substr($0,RSTART,RLENGTH)
+      sub(/", line /,":",location)
+    }
+    /(AssertionError|PermissionError|ConnectionResetError|ModuleNotFoundError|FileNotFoundError|AttributeError|OperationalError|TypeError|ValueError|SSHException|RuntimeError|EOFError|TimeoutError):/ {
+      match($0,/(AssertionError|PermissionError|ConnectionResetError|ModuleNotFoundError|FileNotFoundError|AttributeError|OperationalError|TypeError|ValueError|SSHException|RuntimeError|EOFError|TimeoutError):/)
+      error=substr($0,RSTART,RLENGTH-1)
+    }
+    /No matching distribution found/ {phase="package-unavailable"}
+    /failed to (compute cache key|calculate checksum)|not found in build context/ {phase="build-context"}
+    /failed to (resolve source metadata|fetch anonymous token)/ {phase="base-image"}
+    /^KV_BUILD_STATUS [0-9]+$/ {rc=$2}
+    END {if (rc==0) print "ok"; else print phase,testcase,location,error}
+  '
+)
+if test "$report" != ok; then printf 'build_error %s\n' "$report"; exit 25; fi
 printf 'restart\n'
 docker compose up -d --no-build --force-recreate </dev/null >/dev/null 2>&1 || exit 26
 printf 'verify\n'
@@ -205,6 +230,11 @@ def execute(client, profile, context):
                 for raw in iter(lambda: lines.readline(160), b""):
                     line = raw.decode("ascii", errors="replace").rstrip("\r\n")
                     step, _, value = line.partition(" ")
+                    if step == "build_error" and stage == "build":
+                        if re.fullmatch(r"[a-z-]{1,24} (?:test_[a-z0-9_]{1,90}|-) (?:[a-z0-9_]{1,40}\.py:[0-9]{1,6}|-) (?:[A-Za-z]{1,28}|-)", value):
+                            details = ", ".join(part for part in value.split() if part != "-")
+                            raise DeploymentError(stage, f"Docker Compose 빌드 실패 ({details}).")
+                        raise DeploymentError(stage, REMOTE_ERRORS[25])
                     if step != next(expected_steps, None):
                         raise DeploymentError(stage, "서버 배포 응답 순서가 잘못되었습니다.")
                     if step == "commit":

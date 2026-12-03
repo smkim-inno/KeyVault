@@ -315,7 +315,10 @@ class DeploymentTests(unittest.TestCase):
         if not real_docker:
             fake = self.root / "docker"
             fake.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$CALLS"\n'
-                            'if test -e "$FAIL" && test "$(cat "$FAIL")" = "$2"; then exit 1; fi\n',
+                            'if test -e "$FAIL" && test "$(cat "$FAIL")" = "$2"; then\n'
+                            '  echo "FAIL: test_fixture" >&2\n'
+                            '  echo "AssertionError: synthetic-private-build-output" >&2\n'
+                            '  exit 1\nfi\n',
                             encoding="ascii", newline="\n")
             fake.chmod(0o755)
         shellbin = str(Path(shell).parent)
@@ -358,6 +361,10 @@ class DeploymentTests(unittest.TestCase):
             with self.assertRaises(deploy.DeploymentError) as error:
                 deploy.deploy("dev", self.config)
             self.assertEqual(error.exception.stage, wanted)
+            if wanted == "build":
+                self.assertIn("test_fixture", error.exception.reason)
+                self.assertIn("AssertionError", error.exception.reason)
+                self.assertNotIn("synthetic-private-build-output", error.exception.reason)
         self.assertNotIn(("/health", False), self.requests)
         self.assertEqual(self.calls.read_text().splitlines(), ["compose build", "compose build", "compose up -d --no-build --force-recreate"])
 
