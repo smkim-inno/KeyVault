@@ -2,3 +2,8 @@
 !pyproject.toml
 !keyvault/
 !keyvault/*.py
+!keyvault/templates/
+!keyvault/templates/*.html
+!keyvault/static/
+!keyvault/static/*.css
+!keyvault/static/*.js

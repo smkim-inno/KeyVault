@@ -10,7 +10,7 @@ description = "Environment-scoped SSH deployment and service verification"
 dependencies = ["cryptography==50.0.2"]
 
 [project.optional-dependencies]
-server = ["waitress==3.0.2"]
+server = ["waitress==3.0.2", "Flask==3.1.3", "segno==1.6.6"]
 runner = ["paramiko==5.1.0"]
 desktop = ["paramiko==5.1.0", "keyring==25.7.0"]
 
@@ -21,3 +21,6 @@ keyvault-api = "keyvault.api:main"
 
 [tool.setuptools]
 packages = ["keyvault"]
+
+[tool.setuptools.package-data]
+keyvault = ["templates/*.html", "static/*.css", "static/*.js"]

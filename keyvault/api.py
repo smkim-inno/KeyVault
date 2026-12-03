@@ -9,12 +9,16 @@ from waitress import serve
 
 from .profile import ALIAS
 from .store import configured_store
+from .web import BODY_LIMIT, create_web
 
 
 def application(store):
+    web = create_web(store)
     def respond(environ, start_response):
         prefix = "/api/v1/secrets/"
         path = environ.get("PATH_INFO", "")
+        if path != "/health" and not path.startswith("/api/"):
+            return web(environ, start_response)
         payload = None
         if environ["REQUEST_METHOD"] != "GET":
             status = 405
@@ -46,7 +50,7 @@ def main():
     store = configured_store()
     store.check()
     serve(application(store), host=os.environ.get("KEYVAULT_BIND", "127.0.0.1"),
-          port=8080, threads=4, max_request_body_size=1024, max_request_header_size=8192)
+          port=8080, threads=4, max_request_body_size=BODY_LIMIT, max_request_header_size=8192)
 
 
 if __name__ == "__main__":

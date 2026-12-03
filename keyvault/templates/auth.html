@@ -1,0 +1,37 @@
+{% extends 'base.html' %}
+{% set title = {'setup':'관리자 설정', 'login':'관리자 로그인', 'enroll':'관리자 계정 등록'}[mode] %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<section class="auth-layout">
+  <aside class="vault-panel">
+    <div class="dial" aria-hidden="true"><div class="wheel"><i></i></div></div>
+    <div class="panel-text"><span class="section-tag">개인 보관함</span><h2>인증정보 관리</h2>
+      <p>계정과 키를 한곳에 보관하고,<br>필요할 때 안전하게 확인하세요.</p></div>
+  </aside>
+  <div class="auth-content">
+    <div class="eyebrow">KEYVAULT <span>/</span> ACCESS</div>
+    <h1>{{ title }}</h1>
+    {% if mode == 'setup' %}<p class="lead">개발 서버의 관리자 터미널에서 발급한 일회용 코드로 시작하세요.</p>
+    {% elif mode == 'enroll' %}<p class="lead">로그인 정보를 정하고 인증 앱을 연결하세요.</p>
+    {% else %}<p class="lead">계정 정보와 인증 앱의 6자리 코드를 입력하세요.</p>{% endif %}
+    {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+    <form method="post" class="stack" autocomplete="off">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      {% if mode == 'setup' %}
+      <label>초기 설정 코드<input type="password" name="code" required maxlength="50" autocomplete="off" autofocus></label>
+      <details><summary>설정 코드 발급 방법</summary><p>SSH로 서버에 접속한 뒤, KeyVault 설치 디렉터리에서 실행하세요. 코드는 15분간 유효합니다.</p><code>docker compose run --rm --no-deps admin web-setup</code></details>
+      {% else %}
+      <label>아이디<input name="username" required maxlength="64" autocomplete="username" autofocus></label>
+      <label>{{ '새 비밀번호' if mode == 'enroll' else '비밀번호' }}<input type="password" name="password" required maxlength="256" {% if mode == 'enroll' %}minlength="12" placeholder="12자 이상" autocomplete="new-password"{% else %}autocomplete="current-password"{% endif %}></label>
+      {% if mode == 'enroll' %}
+      <label>비밀번호 확인<input type="password" name="confirm" required minlength="12" maxlength="256" autocomplete="new-password"></label>
+      <div class="qr-box"><img src="/setup/qr" alt="인증 앱 등록용 QR 코드" width="140" height="140">
+        <div><strong>인증 앱 연결</strong><p>휴대폰 인증 앱에서 QR 코드를 스캔하세요.</p>
+        <details><summary>수동 입력 키</summary><code>{{ seed }}</code></details></div></div>{% endif %}
+      <label>인증 앱 코드<input name="otp" inputmode="numeric" pattern="[0-9]{6}" required minlength="6" maxlength="6" autocomplete="one-time-code" placeholder="6자리 숫자"></label>
+      {% endif %}
+      <button class="primary" type="submit">{{ {'setup':'설정 계속하기','enroll':'등록하고 보관함 열기','login':'로그인'}[mode] }} <span aria-hidden="true">→</span></button>
+    </form>
+  </div>
+</section>
+{% endblock %}
