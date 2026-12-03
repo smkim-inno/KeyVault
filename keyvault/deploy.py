@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 import paramiko
 
-from .profile import ALIAS, TARGETS, https_url, validate_profile
+from .profile import ALIAS, TARGETS, https_url, server_profile, validate_profile
 
 
 class DeploymentError(Exception):
@@ -94,35 +94,53 @@ REMOTE_ERRORS = {
 }
 
 
-def fetch(url, context, timeout, *, headers=None, limit=65536):
+def fetch(url, context, timeout, *, headers=None, limit=65536, method="GET"):
     parts = https_url(url)
     path = parts.path or "/"
     if parts.query:
         path += "?" + parts.query
     connection = http.client.HTTPSConnection(parts.hostname, parts.port, timeout=timeout, context=context)
     try:
-        connection.request("GET", path, headers=headers or {})
+        connection.request(method, path, headers=headers or {})
         response = connection.getresponse()
         return response.status, response.read(limit + 1)
     finally:
         connection.close()
 
 
-def read_config(target, config_path):
+def runner_origin(config_path):
     try:
         with config_path.open("rb") as stream:
             config = tomllib.load(stream)
         vault = https_url(config["vault_url"])
         if vault.path not in ("", "/") or vault.query:
             raise ValueError
-        selected = config[target]
+        context = ssl.create_default_context(cafile=config.get("ca_file"))
+        return config["vault_url"].rstrip("/"), context, config
+    except (ValueError, TypeError, KeyError, OSError):
+        raise DeploymentError("config", "실행기의 보관함 HTTPS 주소와 CA를 확인하세요.") from None
+
+
+def binding_file(config_path, target):
+    return config_path.with_name(config_path.name + "." + target + ".json")
+
+
+def read_config(target, config_path):
+    url, context, config = runner_origin(config_path)
+    try:
+        binding = binding_file(config_path, target)
+        if binding.exists():
+            selected = json.loads(binding.read_text("utf8"))
+            if selected["vault_url"] != url:
+                raise ValueError
+        else:
+            selected = config[target]
         cid, alias = selected["cid"], selected["alias"]
         if not re.fullmatch(r"[0-9a-f]{32}", cid) or not ALIAS.fullmatch(alias):
             raise ValueError
-        context = ssl.create_default_context(cafile=config.get("ca_file"))
     except (ValueError, TypeError, KeyError, OSError):
         raise DeploymentError("config", "선택한 환경의 설정, cid, CA를 확인하세요.") from None
-    return config["vault_url"].rstrip("/"), cid, alias, context
+    return url, cid, alias, context
 
 
 def pairing_secret(from_pipe):
@@ -141,7 +159,7 @@ def pairing_secret(from_pipe):
     return value
 
 
-def desktop_key(target, vault_url, cid, *, save=False, from_pipe=False):
+def desktop_key(target, vault_url, cid, *, save=False, from_pipe=False, value=None):
     # Select an OS-protected backend explicitly; do not discover third-party stores.
     try:
         if os.name == "nt":
@@ -151,7 +169,7 @@ def desktop_key(target, vault_url, cid, *, save=False, from_pipe=False):
         backend = Backend()
         service = f"KeyVault deploy {vault_url} {target} {cid}"
         if save:
-            backend.set_password(service, cid, pairing_secret(from_pipe))
+            backend.set_password(service, cid, value if value is not None else pairing_secret(from_pipe))
             return None
         return backend.get_password(service, cid)
     except DeploymentError:
@@ -160,33 +178,77 @@ def desktop_key(target, vault_url, cid, *, save=False, from_pipe=False):
         raise DeploymentError("credentials", "OS 자격 증명 저장소를 사용할 수 없습니다. desktop 설치 및 실행 계정을 확인하세요.") from None
 
 
-def load_profile(target, config_path):
-    vault_url, cid, alias, context = read_config(target, config_path)
-    skey = os.environ.get(f"KEYVAULT_{target.upper()}_SKEY")
-    if skey is None:
-        skey = desktop_key(target, vault_url, cid)
+def connection_file(path, vault_url):
+    try:
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            raise ValueError
+        entry = json.loads(raw.decode("utf-8-sig"))
+        url = entry["api_url"]
+        prefix = vault_url + "/api/v1/secrets/"
+        if not url.startswith(prefix) or not ALIAS.fullmatch(url[len(prefix) :]):
+            raise ValueError
+        if not re.fullmatch(r"[0-9a-f]{32}", entry["cid"]) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{43}", entry["skey"]
+        ):
+            raise ValueError
+        return entry["cid"], url[len(prefix) :], entry["skey"]
+    except (OSError, AttributeError, KeyError, TypeError, ValueError):
+        raise DeploymentError("config", "이 실행기의 보관함에서 발급한 접속 정보 TXT를 선택하세요.") from None
+
+
+def load_profile(target, config_path, connection=None):
+    if connection:
+        vault_url, context, _ = runner_origin(config_path)
+        cid, alias, skey = connection_file(connection, vault_url)
+    else:
+        vault_url, cid, alias, context = read_config(target, config_path)
+        skey = os.environ.get(f"KEYVAULT_{target.upper()}_SKEY")
+        if skey is None:
+            skey = desktop_key(target, vault_url, cid)
     if not isinstance(skey, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", skey):
         raise DeploymentError("credentials", "선택한 환경의 skey 등록 상태를 확인하세요.")
     url = vault_url + "/api/v1/secrets/" + quote(alias, safe="")
     try:
-        status, body = fetch(url, context, 10, headers={"Authorization": f"Bearer {cid}.{skey}"})
+        status, body = fetch(url, context, 10, headers={"Authorization": f"Bearer {cid}.{skey}"}, limit=2**20)
     except (OSError, http.client.HTTPException):
         raise DeploymentError("vault", "KeyVault HTTPS 연결 또는 인증서 검증에 실패했습니다.") from None
     if status != 200:
         raise DeploymentError("vault", f"KeyVault 조회 실패 (HTTP {status}).")
+    return decode_profile(target, body, alias), context
+
+
+def decode_profile(target, body, alias=None):
+    from .service_cli import ssh_credentials
+
     try:
-        if len(body) > 65536:
+        if len(body) > 2**20:
             raise ValueError
         item = json.loads(body)
-        profile = item["data"]
-        password = profile.pop("password")
-        validate_profile(profile)
-        if (item["type"] != "ssh" or item["alias"] != alias or profile["alias"] != alias
-                or profile["target"] != target or not isinstance(password, str) or not password):
+        if alias is not None and alias not in (item["alias"], item.get("id")):
             raise ValueError
+        data = item["data"]
+        if "deployment" in data and item["type"] in ("server", "ssh", "linux", "windows"):
+            profile = server_profile(data, item["alias"])
+            if profile["target"] != target:
+                raise ValueError
+            password, key = ssh_credentials(data)
+        else:
+            profile = dict(data)
+            password, key = profile.pop("password"), None
+            validate_profile(profile)
+            if (
+                item["type"] != "ssh"
+                or item["alias"] != profile["alias"]
+                or profile["target"] != target
+                or not isinstance(password, str)
+                or not password
+            ):
+                raise ValueError
     except (ValueError, KeyError, TypeError, AttributeError):
         raise DeploymentError("vault", "응답의 환경, 항목 또는 SSH 설정이 일치하지 않습니다.") from None
-    return profile, password, context
+    return profile, password, key
 
 
 class PinnedHost(paramiko.MissingHostKeyPolicy):
@@ -262,20 +324,27 @@ def execute(client, profile, context):
             "commit": commit, "http_status": status}
 
 
-def deploy(target, config_path):
+def deploy(target, config_path, connection=None):
     if target not in TARGETS:
         raise DeploymentError("config", "배포할 환경(dev 또는 prod)을 지정하세요.")
-    profile, password, context = load_profile(target, config_path)
+    credentials, context = load_profile(target, config_path, connection)
+    return deploy_profile(*credentials, context)
+
+
+def deploy_profile(profile, password, key, context):
     with paramiko.SSHClient() as client:
         logger = logging.getLogger("keyvault.ssh")
         if not logger.handlers:
             logger.addHandler(logging.NullHandler())
         logger.propagate = False
         client.set_log_channel(logger.name)
-        client.set_missing_host_key_policy(PinnedHost(profile["host_key_sha256"]))
+        if profile.get("host_key_sha256"):
+            client.set_missing_host_key_policy(PinnedHost(profile["host_key_sha256"]))
+        else:
+            client.load_system_host_keys()
         try:
             client.connect(profile["host"], port=profile["port"], username=profile["username"],
-                           password=password, allow_agent=False, look_for_keys=False,
+                           password=password, pkey=key, allow_agent=False, look_for_keys=False,
                            timeout=10, auth_timeout=15, banner_timeout=10, channel_timeout=15)
         except paramiko.AuthenticationException:
             raise DeploymentError("ssh", "서버가 SSH 인증을 거부했습니다.") from None
@@ -287,26 +356,81 @@ def deploy(target, config_path):
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="keyvault")
     commands = parser.add_subparsers(dest="action", required=True)
-    commands.add_parser("deploy", help="지정 환경에 배포").add_argument("target", choices=TARGETS)
+    run = commands.add_parser("deploy", help="지정 환경에 배포")
+    run.add_argument("target", choices=TARGETS)
+    run.add_argument("--connection", type=Path, help="발급된 TXT로 이번 배포 실행")
+    commands.add_parser("enable-browser", help="Windows에서 보관함의 배포 버튼 연결")
     pair = commands.add_parser("pair", help="실행기 OS 저장소에 skey 등록")
     pair.add_argument("target", choices=TARGETS)
-    pair.add_argument("--skey-stdin", action="store_true", help="비밀키 한 개를 파이프에서 읽기")
+    source = pair.add_mutually_exclusive_group()
+    source.add_argument("--skey-stdin", action="store_true", help="비밀키 한 개를 파이프에서 읽기")
+    source.add_argument("--connection", type=Path, help="접속 정보 TXT를 이 환경의 기본 대상으로 연결")
     from . import service_cli
+
     service_cli.add_commands(commands)
     args = parser.parse_args(argv)
     path = Path(os.environ.get("KEYVAULT_RUNNER_CONFIG", str(Path.home() / ".keyvault" / "runner.toml")))
     try:
-        if args.action not in ("pair","deploy"):
+        if args.action == "enable-browser":
+            from .browser_launch import register
+
+            register()
+            print('{"result":"registered"}')
+            return 0
+        if args.action not in ("pair", "deploy"):
             return service_cli.execute(args)
         if args.action == "pair":
+            if args.connection:
+                vault, context, _ = runner_origin(path)
+                cid, alias, skey = connection_file(args.connection, vault)
+                # Verify this exact set of credentials before replacing the local binding.
+                status, body = fetch(
+                    vault + "/api/v1/secrets/" + quote(alias, safe=""),
+                    context,
+                    10,
+                    headers={"Authorization": f"Bearer {cid}.{skey}"},
+                    limit=2**20,
+                )
+                if status != 200:
+                    raise DeploymentError("pair", f"보관함이 연결을 거부했습니다 (HTTP {status}).")
+                decode_profile(args.target, body, alias)
+                desktop_key(args.target, vault, cid, save=True, value=skey)
+                service_cli.write_config(
+                    binding_file(path, args.target), {"vault_url": vault, "alias": alias, "cid": cid}
+                )
+                print(json.dumps({"target": args.target, "result": "paired"}))
+                return 0
             vault, cid, _, _ = read_config(args.target, path)
             desktop_key(args.target, vault, cid, save=True, from_pipe=args.skey_stdin)
             print(json.dumps({"target": args.target, "result": "paired"}))
             return 0
-        result = deploy(args.target, path)
+        result = deploy(args.target, path, args.connection)
+    except (OSError, http.client.HTTPException):
+        print(
+            json.dumps(
+                {
+                    "result": "failed",
+                    "stage": "connection",
+                    "reason": "설정 파일 또는 보관함 연결을 확인하세요.",
+                    "commit": None,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return 1
     except DeploymentError as error:
-        print(json.dumps({"target": getattr(args, "target", args.action), "result": "failed", "stage": error.stage,
-                          "reason": error.reason, "commit": error.commit}, ensure_ascii=False))
+        print(
+            json.dumps(
+                {
+                    "target": getattr(args, "target", args.action),
+                    "result": "failed",
+                    "stage": error.stage,
+                    "reason": error.reason,
+                    "commit": error.commit,
+                },
+                ensure_ascii=False,
+            )
+        )
         return 1
     print(json.dumps(result, ensure_ascii=False))
     return 0

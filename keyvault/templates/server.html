@@ -29,6 +29,17 @@
         <label class="check"><input type="checkbox" name="remove" value="attachment"> 첨부 파일 삭제</label>{% endif %}
     </div>
     {% if item and fields.has_password %}<details><summary>저장된 비밀번호 삭제</summary><label class="check"><input type="checkbox" name="remove" value="secret"> 서버 비밀번호 삭제</label></details>{% endif %}
+    {% set settings = fields.deployment if item else {} %}
+    <input type="hidden" name="deployment_form" value="1">
+    <div class="deploy-settings"><label class="check"><input type="checkbox" name="use_deployment" {% if settings %}checked{% endif %}> 배포에 사용</label>
+      <fieldset class="stack" data-deploy-fields><legend>SSH 배포 설정</legend>
+        <div class="pair"><label>환경<select name="target"><option value="dev">개발</option><option value="prod" {% if settings.target=='prod' %}selected{% endif %}>운영</option></select></label>
+          <label>Git 브랜치<input name="branch" value="{{ settings.branch|default('main') }}" placeholder="main"></label></div>
+        <label>서버의 Git 저장소 경로<input name="repository" value="{{ settings.repository|default('') }}" placeholder="/srv/myapp"></label>
+        <label>배포 후 확인할 HTTPS 주소<input type="url" name="health_url" value="{{ settings.health_url|default('') }}" placeholder="https://app.example.com/health"></label>
+        <label>SSH 호스트 키 지문 <small>이 PC에서 이미 신뢰하는 서버는 생략</small><input name="host_key_sha256" value="{{ settings.host_key_sha256|default('') }}" placeholder="SHA256:…" spellcheck="false"></label>
+        {% if settings %}<small>환경을 변경하거나 배포를 해제하면 이 항목의 기존 서비스 키가 폐기됩니다.</small>{% endif %}
+      </fieldset></div>
     <noscript>{% include 'fresh.html' %}</noscript>
     <p role="alert" class="error" hidden tabindex="-1"></p>
     <div class="actions end"><a class="secondary" href="/">취소</a><button type="submit" class="primary">{{ '변경 저장' if item else '서버 저장' }}</button></div>
@@ -37,6 +48,7 @@
     <h2 id="confirm-title">본인 확인</h2><label>현재 보관함 관리자 비밀번호<input name="confirmation" type="password" autocomplete="current-password" maxlength="256" required></label>
     <p role="alert" class="error" hidden></p><div class="actions end"><button class="secondary" type="button" data-cancel>취소</button><button class="primary" value="confirm">확인하고 저장</button></div>
   </form></dialog>
+  {% if item and settings %}{% set launch_item=item.id %}{% set launch_revision=item.revision %}{% set launch_target=settings.target %}{% include 'deploy_button.html' %}{% endif %}
   {% if item and item.kind != 'server' %}<p><a class="back" href="?view=details">기존 별칭·메모·추가 필드 수정</a></p>{% endif %}
   {% if item %}<details class="edit-card"><summary>서버 삭제</summary><form method="post" action="{{ url_for('delete_item',ident=item.id) }}" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}">

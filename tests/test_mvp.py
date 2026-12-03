@@ -326,6 +326,103 @@ class MvpFlows(unittest.TestCase):
         self.assertNotIn(pair[1], self.client.get("/items/" + ident + "/keys").text)
         self.assertNotIn(pair[1].encode(), self.vault.database.read_bytes())
 
+    def test_deployment_settings_receipt_and_single_use_handoff(self):
+        path = "/servers/new"
+        form = {
+            "name": "Web deploy fixture",
+            "protocol": "SSH",
+            "address": "fixture.example",
+            "port": "2222",
+            "account": "operator",
+            "secret": "test-server-password",
+            "deployment_form": "1",
+            "use_deployment": "on",
+            "target": "dev",
+            "repository": "/srv/example",
+            "branch": "main",
+            "health_url": "https://example.test/health",
+            "operation": secrets.token_hex(16),
+            "auth_password": self.password,
+        }
+        page = self.client.get(path).text
+        csrf = re.search(r'name="csrf-token" content="([^"]+)"', page)[1]
+        headers = {"X-CSRF-Token": csrf, "Accept": "application/json"}
+        peer = {"REMOTE_ADDR": "127.0.0.1"}
+
+        def save(url, data):
+            return self.client.post(url, data=data, headers=headers, environ_overrides=peer)
+
+        for invalid in (
+            {"target": "other"},
+            {"protocol": "RDP"},
+            {"repository": "../checkout"},
+            {"secret": ""},
+            {"host_key_sha256": "unknown"},
+        ):
+            self.assertEqual(save(path, dict(form, **invalid)).status_code, 400)
+        receipt = save(path, form)
+        self.assertEqual(receipt.status_code, 201)
+        self.assertEqual(receipt.headers["Cache-Control"], "no-store")
+        info = receipt.json
+        self.assertEqual(
+            info["server"],
+            {"protocol": "SSH", "address": "fixture.example", "port": 2222, "account": "operator"},
+        )
+        self.assertNotIn(form["secret"], receipt.text)
+        pair = info["cid"], info["skey"]
+        ident = info["api_path"].split("/")[-1]
+        route = "/items/" + ident
+        data = self.api(pair, "/" + ident).json["data"]
+        self.assertEqual(data["secret"], form["secret"])
+        self.assertNotIn("account", data["deployment"])
+        self.assertIn("개발 서버에 배포", self.client.get(route + "/edit").text)
+
+        def launch(target="dev", rev=1):
+            return save(route + "/deploy/" + target, {"revision": str(rev)})
+
+        def code():
+            response = launch()
+            self.assertEqual(response.status_code, 200)
+            return re.search(r"keyvault-deploy://dev/([A-Za-z0-9_-]{43})", response.text)[1]
+
+        def redeem(ticket, target="dev", address="127.0.0.1"):
+            return self.client.post(
+                "/api/v1/deploy/launch/" + target,
+                headers={"Authorization": "Launch " + ticket},
+                environ_overrides={"REMOTE_ADDR": address},
+            )
+
+        self.assertEqual(launch("prod").status_code, 409)
+        self.assertEqual(launch(rev=2).status_code, 409)
+        ticket = code()
+        self.assertEqual(redeem(ticket, "prod").status_code, 401)
+        self.assertEqual(redeem(ticket, address="192.0.2.40").status_code, 401)
+        self.assertEqual(redeem(ticket).json["data"]["address"], form["address"])
+        self.assertEqual(redeem(ticket).status_code, 401)
+        expired = code()
+        with self.vault.transaction() as db:
+            db.execute("UPDATE deploy_launches SET expires=0")
+        self.assertEqual(redeem(expired).status_code, 401)
+        stale = code()
+        edit = dict(form, target="prod", revision="1", secret="")
+        rotated = save(route + "/edit", edit)
+        self.assertEqual(rotated.status_code, 201)
+        self.assertEqual(rotated.json["target"], "prod")
+        self.assertNotEqual(rotated.json["cid"], info["cid"])
+        self.assertEqual(redeem(stale).status_code, 401)
+        self.assertEqual(self.api(pair, "/" + ident).status_code, 401)
+        service_form = {"service": "fixture-service", "revision": "1", "operation": secrets.token_hex(16)}
+        self.assertEqual(save(route + "/keys", service_form).status_code, 409)
+        issued = save(route + "/keys", dict(service_form, revision="2"))
+        self.assertEqual(issued.status_code, 201)
+        self.assertEqual(issued.json["server"]["port"], 2222)
+        self.assertEqual(issued.json["target"], "prod")
+        self.assertNotIn(form["secret"], issued.text)
+        current = rotated.json["cid"], rotated.json["skey"]
+        self.assertEqual(self.api(current, "/" + ident).json["data"]["secret"], form["secret"])
+        self.assertEqual(save(route + "/edit", dict(edit, revision="2", use_deployment="")).status_code, 303)
+        self.assertEqual(launch("prod", 3).status_code, 409)
+
     def test_server_registration_and_attached_key_lifecycle(self):
         page = self.client.get("/servers/new")
         operation = re.search(r'name="operation" value="([^"]+)"', page.text)[1]

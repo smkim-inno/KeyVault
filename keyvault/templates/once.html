@@ -2,11 +2,13 @@
 <section class="editor"><h1>{{ title }}</h1>
 {% if call_path %}<p class="lead"><strong>{{ item_name }}</strong>에 연결할 서비스에 아래 두 값을 보관하세요. skey는 지금 한 번만 표시됩니다.</p>
 {% else %}<p class="lead">이 화면에서 한 번만 표시됩니다. 안전한 저장소에 보관하세요.</p>{% endif %}
-<div class="edit-card" data-once><dl>
+<div class="edit-card" data-once {% if call_path %}data-connection="{{ metadata|tojson|forceescape }}"{% endif %}><dl>
 {% for label,value in values %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% if call_path %}<dd class="copy-action"><button class="view" type="button" data-copy-previous>{{ label }} 복사</button></dd>{% endif %}{% endfor %}
 </dl>
 {% if call_path %}<div class="api-call"><strong>조회 주소</strong><code data-api-path>{{ call_path }}</code><button class="view" type="button" data-copy-url>주소 복사</button></div>
 <p>키 만료 · {{ expires|utc_time if expires else '무기한' }}</p>
 <details><summary>API 요청 방법</summary><p>조회 주소에 GET 요청을 보내고 아래 형식의 인증 헤더를 사용하세요.</p><code>Authorization: Bearer &lt;cid&gt;.&lt;skey&gt;</code></details>
+<p><button class="secondary" type="button" data-download-connection>접속 정보 TXT 다운로드</button></p>
 <p role="status" data-copy-status></p>{% endif %}</div>
+{% if launch_item %}{% include 'deploy_button.html' %}{% endif %}
 <p><a class="primary" href="{{ back }}">{{ '보관함으로' if back.startswith('/#item-') else '확인 완료' }}</a></p></section>{% endblock %}

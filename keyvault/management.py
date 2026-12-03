@@ -9,7 +9,11 @@ import re
 import secrets
 import time
 
+from .profile import server_profile
+from .store import audit_peer
 from .web_store import (
+    IDLE,
+    LIFETIME,
     WebError,
     WebVault,
     digest,
@@ -61,9 +65,20 @@ class ManagedVault(WebVault):
             aad = ("web:item:v1:" + ident).encode()
             blob = db.execute("SELECT payload FROM web_items WHERE id=?", (ident,)).fetchone()[0]
             data = json.loads(self._open(self._cipher(), blob, aad))
+            old_target = (data.get("deployment") or {}).get("target")
             for field in remove:
                 data.pop(field, None)
             data.update(changes)
+            if data.get("deployment") and kind not in ("server", "ssh", "linux", "windows"):
+                raise WebError("배포 설정을 사용하는 항목은 서버 유형이어야 합니다.")
+            self.validate_deployment(data, alias or ident)
+            new_target = (data.get("deployment") or {}).get("target")
+            if old_target and old_target != new_target:
+                db.execute(
+                    "UPDATE service_keys SET revoked=? WHERE item_id=? AND revoked IS NULL",
+                    (int(time.time()), ident),
+                )
+                self._audit(db, "deploy.keys.revoke", "ok", alias=ident)
             if kind not in ("server", "ssh", "linux", "windows") and not any(
                 data.get(k) for k in ("secret", "attachment", "extra")
             ):
@@ -75,6 +90,90 @@ class ManagedVault(WebVault):
                 (name, kind, alias, tags, payload, ident),
             )
             self._audit(db, "web.item.update", "ok", alias=ident)
+            if new_target and new_target != old_target:
+                now = int(time.time())
+                if not db.execute(
+                    "SELECT 1 FROM service_keys WHERE item_id=? AND revoked IS NULL AND (expires IS NULL OR expires>?)",
+                    (ident, now),
+                ).fetchone():
+                    expires = now + 30 * 86400
+                    return (
+                        *self._issue_key(
+                            db, self.item(db, ident), "기본 키", expires, "", secrets.token_hex(16)
+                        ),
+                        expires,
+                    )
+
+    @staticmethod
+    def validate_deployment(data, alias):
+        if data.get("deployment") is None:
+            data.pop("deployment", None)
+            return
+        try:
+            server_profile(data, alias)
+        except (ValueError, TypeError, KeyError) as exc:
+            raise WebError(str(exc) if isinstance(exc, ValueError) else "배포 설정을 확인하세요.") from None
+
+    def launch(self, token, ident, revision, target):
+        now = int(time.time())
+        peer = audit_peer.get()
+        if not peer:
+            raise WebError("실행기 연결 주소를 확인할 수 없습니다.", 403)
+        with self.transaction() as db:
+            session = self.authorized(db, token, fresh=True)
+            item = self.item(db, ident)
+            if item["kind"] not in ("server", "ssh", "linux", "windows"):
+                raise WebError("배포 설정을 저장한 서버를 선택하세요.", 409)
+            if item["revision"] != revision:
+                raise WebError("저장된 설정이 변경되었습니다. 서버를 다시 여세요.", 409)
+            blob = db.execute("SELECT payload FROM web_items WHERE id=?", (ident,)).fetchone()[0]
+            data = json.loads(self._open(self._cipher(), blob, ("web:item:v1:" + ident).encode()))
+            if target not in ("dev", "prod") or (data.get("deployment") or {}).get("target") != target:
+                raise WebError("저장된 배포 환경을 확인하세요.", 409)
+            code = secrets.token_urlsafe(32)
+            db.execute(
+                "DELETE FROM deploy_launches WHERE expires<=? OR (session=? AND item_id=?)",
+                (now, session["token"], ident),
+            )
+            db.execute(
+                "INSERT INTO deploy_launches VALUES (?,?,?,?,?,?,?)",
+                (
+                    digest(code),
+                    session["token"],
+                    ident,
+                    revision,
+                    target,
+                    min(now + 120, session["unlock_until"]),
+                    peer,
+                ),
+            )
+            self._audit(db, "deploy.launch", "ok", alias=ident)
+            return code
+
+    def redeem_launch(self, code, target):
+        with self.transaction() as db:
+            now = int(time.time())
+            row = db.execute(
+                """SELECT i.id,i.alias,i.name,i.kind,i.payload FROM deploy_launches t
+                JOIN web_items i ON i.id=t.item_id AND i.revision=t.revision
+                JOIN web_sessions s ON s.token=t.session
+                WHERE t.verifier=? AND t.target=? AND t.expires>? AND s.unlock_until>? AND t.peer=?
+                AND s.created>? AND s.seen>?""",
+                (digest(code), target, now, now, audit_peer.get(), now - LIFETIME, now - IDLE),
+            ).fetchone()
+            if not row:
+                return 401, None
+            db.execute("DELETE FROM deploy_launches WHERE verifier=?", (digest(code),))
+            data = json.loads(
+                self._open(self._cipher(), row["payload"], ("web:item:v1:" + row["id"]).encode())
+            )
+            self._audit(db, "deploy.redeem", "ok", alias=row["id"])
+            return 200, {
+                "type": row["kind"],
+                "name": row["name"],
+                "alias": row["alias"] or row["id"],
+                "data": data,
+            }
 
     def profile_version(self, db, ident):
         row = db.execute("SELECT target,payload FROM profiles WHERE alias=?", (ident[8:],)).fetchone()
@@ -125,16 +224,20 @@ class ManagedVault(WebVault):
             )
         return keys
 
-    def issue_key(self, token, ident, service, expires, network, operation, replace=None):
+    def issue_key(self, token, ident, service, expires, network, operation, replace=None, *, revision=None):
         with self.transaction() as db:
             self.authorized(db, token, fresh=True)
-            return self._issue_key(db, self.item(db, ident), service, expires, network, operation, replace)
+            item = self.item(db, ident)
+            if revision is not None and item["revision"] != revision:
+                raise WebError("서버 설정이 변경되었습니다. 키 관리 화면을 다시 여세요.", 409)
+            return self._issue_key(db, item, service, expires, network, operation, replace)
 
     def add_with_key(self, token, values, expires, network, operation):
         name, kind, alias, tags, data = values
         with self.transaction() as db:
             self.authorized(db, token, fresh=True)
             ident = secrets.token_hex(16)
+            self.validate_deployment(data, alias or ident)
             payload = self._seal(
                 self._cipher(),
                 json.dumps(data, ensure_ascii=False).encode(),

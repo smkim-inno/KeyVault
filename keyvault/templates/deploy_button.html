@@ -1,0 +1,4 @@
+<form method="post" class="edit-card stack" action="{{ url_for('launch_deploy',ident=launch_item,target=launch_target) }}">
+  <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ launch_revision }}">
+  {% include 'fresh.html' %}<button class="primary">{{ '개발' if launch_target=='dev' else '운영' }} 서버에 배포</button>
+</form>

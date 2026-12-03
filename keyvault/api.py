@@ -24,7 +24,20 @@ def application(store):
         if path != "/health" and not path.startswith("/api/"):
             return web(environ, start_response)
         payload = None
-        if environ["REQUEST_METHOD"] != "GET":
+        if path in ("/api/v1/deploy/launch/dev", "/api/v1/deploy/launch/prod"):
+            match = re.fullmatch(r"Launch ([A-Za-z0-9_-]{43})", environ.get("HTTP_AUTHORIZATION", ""))
+            if environ["REQUEST_METHOD"] != "POST":
+                status = 405
+            elif not access.allowed(peer):
+                status = 429
+            elif not match:
+                status = 401
+            else:
+                try:
+                    status, payload = vault.redeem_launch(match[1], path.rsplit("/",1)[1])
+                except (sqlite3.Error, OSError, ValueError, InvalidTag):
+                    status = 503
+        elif environ["REQUEST_METHOD"] != "GET":
             status = 405
         elif path == "/health":
             try:

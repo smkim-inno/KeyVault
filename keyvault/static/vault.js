@@ -1,9 +1,21 @@
 "use strict";
 
+document.querySelector("[data-launch-native]")?.click();
+
 function prepareReceipt(panel) {
   if (!panel) return;
   const address = panel.querySelector("[data-api-path]");
   if (address) address.textContent = new URL(address.textContent, location.origin).href;
+  panel.querySelector("[data-download-connection]")?.addEventListener("click", () => {
+    const [cid, skey] = [...panel.querySelectorAll("dd:not(.copy-action)")].map(node => node.textContent);
+    const info = {...JSON.parse(panel.dataset.connection), api_url:address.textContent, cid, skey};
+    const url = URL.createObjectURL(new Blob([JSON.stringify(info, null, 2) + "\n"], {type:"text/plain;charset=utf-8"}));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "keyvault-" + cid.slice(-8) + ".txt";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
   panel.addEventListener("click", async event => {
     const button = event.target.closest("[data-copy-previous], [data-copy-url]");
     if (!button) return;
@@ -14,7 +26,7 @@ function prepareReceipt(panel) {
       status.textContent = button.textContent + " 완료";
     } catch { status.textContent = "값을 선택해서 복사하세요."; }
   });
-  const clear = () => panel.replaceChildren();
+  const clear = () => { panel.replaceChildren(); delete panel.dataset.connection; };
   window.addEventListener("pagehide", clear, {once:true});
   setTimeout(clear, 300000);
 }
@@ -30,6 +42,16 @@ document.querySelectorAll("[data-fresh-for]").forEach(label => {
 
 const registration = document.querySelector("[data-register]");
 if (registration) {
+  const toggle = registration.elements.use_deployment;
+  if (toggle) {
+    const fields = registration.querySelector("[data-deploy-fields]");
+    function syncDeployment() {
+      fields.disabled = fields.hidden = !toggle.checked;
+      for (const input of fields.querySelectorAll("input:not([name=host_key_sha256])")) input.required = toggle.checked;
+    }
+    toggle.addEventListener("change", syncDeployment);
+    syncDeployment();
+  }
   const confirmation = document.querySelector("[data-confirm-save]");
   const protocol = registration.elements.protocol;
   if (protocol) {
@@ -88,11 +110,13 @@ if (registration) {
       }
       const result = new DOMParser().parseFromString(await response.text(), "text/html");
       const main = result.querySelector("main");
-      if (!main?.querySelector("[data-once]")) throw new Error();
+      if (!main?.querySelector("[data-once], [data-saved]")) throw new Error();
       registration.reset();
       document.querySelector("main").replaceWith(main);
       document.title = result.title;
       prepareReceipt(main.querySelector("[data-once]"));
+      main.querySelectorAll("[data-fresh-for][hidden]").forEach(label =>
+        setTimeout(() => requirePassword(label), Number(label.dataset.freshFor) * 1000));
       const title = main.querySelector("h1");
       title.tabIndex = -1;
       title.focus();

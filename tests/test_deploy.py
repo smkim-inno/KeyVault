@@ -6,6 +6,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import shutil
 import socket
 import ssl
@@ -22,11 +23,16 @@ import paramiko
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.twofactor.totp import TOTP
 from cryptography.x509.oid import NameOID
+from werkzeug.test import Client
+from werkzeug.wrappers import Response
 
-from keyvault import deploy
+from keyvault import browser_launch, deploy
 from keyvault.api import application
+from keyvault.management import ManagedVault
 from keyvault.store import Store
+from keyvault.web import SESSION
 
 
 def shell_path(path):
@@ -342,6 +348,81 @@ class DeploymentTests(unittest.TestCase):
         self.assertEqual(self.requests, [("/api/v1/secrets/myapp-dev", True), ("/health", False)])
         self.assertNotIn(self.password, output.getvalue())
         self.assertFalse((self.checkout / ".git" / "keyvault-deploy.lock").exists())
+
+    def test_saved_server_runs_from_browser_and_downloaded_connection(self):
+        self.start_https()
+        self.prepare_remote()
+        vault = ManagedVault(self.store.database, self.store.key_file)
+        enrollment = vault.begin_setup(vault.issue_setup())
+        with vault.transaction() as db:
+            seed = vault.enrollment_seed(db, enrollment)
+        otp = TOTP(seed, 6, hashes.SHA1(), 30).generate(int(time.time())).decode()
+        session = vault.enroll(enrollment, "fixture-admin", self.password, otp)
+        vault.unlock(session, self.password)
+        client = Client(application(self.store), Response)
+        client.set_cookie(SESSION, session, domain="127.0.0.1")
+        origin = deploy.runner_origin(self.config)[0]
+        headers = {
+            "X-CSRF-Token": hashlib.sha256(("web-form:" + session).encode()).hexdigest(),
+            "Accept": "application/json",
+            "Host": origin.split("//")[1],
+        }
+        profile = self.profile
+        form = {k: profile[k] for k in ("target", "repository", "branch", "health_url", "host_key_sha256")}
+        form.update(
+            name="Browser fixture",
+            address=profile["host"],
+            port=str(profile["port"]),
+            protocol="SSH",
+            account=profile["username"],
+            secret=self.password,
+            use_deployment="on",
+            operation="a" * 32,
+        )
+        reply = client.post("/servers/new", data=form, headers=headers)
+        self.assertEqual(reply.status_code, 201, reply.text if reply.status_code != 201 else "")
+        info = reply.json
+        ident = info["api_path"].rsplit("/", 1)[1]
+
+        def launch_uri():
+            response = client.post(
+                "/items/" + ident + "/deploy/dev",
+                data={"revision": "1"},
+                headers=headers,
+                environ_overrides={"REMOTE_ADDR": "127.0.0.1"},
+            )
+            self.assertEqual(response.status_code, 200)
+            return re.search(r"keyvault-deploy://dev/[A-Za-z0-9_-]{43}", response.text)[0]
+
+        self.assertIsNone(browser_launch.run(launch_uri(), self.config, lambda _: False))
+        self.assertFalse(self.calls.exists())
+        uri = launch_uri()
+
+        def confirm(chosen):
+            self.assertEqual((chosen["port"], chosen["repository"]), (profile["port"], profile["repository"]))
+            return True
+
+        result = browser_launch.run(uri, self.config, confirm)
+        self.assertEqual(
+            (result["target"], result["commit"], result["http_status"]), ("dev", self.commit, 200)
+        )
+        with self.assertRaises(deploy.DeploymentError):
+            browser_launch.run(uri, self.config, confirm)
+        connection = self.root / "connection.txt"
+        connection.write_text(json.dumps(info), "utf8")
+        with self.assertRaises(deploy.DeploymentError):
+            deploy.deploy("prod", self.config, connection)
+        self.assertEqual(deploy.deploy("dev", self.config, connection)["commit"], self.commit)
+        self.assertEqual(
+            self.calls.read_text().splitlines(),
+            ["compose build", "compose up -d --no-build --force-recreate"] * 2,
+        )
+        with patch("keyvault.deploy.desktop_key") as keys, contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(deploy.main(["pair", "dev", "--connection", str(connection)]), 0)
+            self.assertEqual(keys.call_args.kwargs["value"], info["skey"])
+        self.assertEqual(deploy.read_config("dev", self.config)[1:3], (info["cid"], ident))
+        self.assertEqual(deploy.read_config("prod", self.config)[1], self.prod_pair[0])
+        self.assertNotIn(info["skey"], deploy.binding_file(self.config, "dev").read_text())
 
     def test_failures_stop_in_the_selected_environment(self):
         self.start_https()

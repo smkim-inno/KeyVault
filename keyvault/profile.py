@@ -33,10 +33,12 @@ def https_url(value):
     return parts
 
 
-def validate_profile(profile):
+def validate_profile(profile, *, allow_known_hosts=False):
     fields = {"target", "alias", "host", "port", "username", "host_key_sha256",
               "repository", "branch", "health_url", "health_status", "health_contains"}
     required = fields - {"health_contains"}
+    if allow_known_hosts:
+        required -= {"host_key_sha256"}
     if not isinstance(profile, dict) or not (required <= profile.keys() <= fields):
         raise ValueError("프로필 필드가 누락되었거나 알 수 없는 필드가 있습니다.")
     if any(not isinstance(value, str) or not value or len(value) > 2048
@@ -49,7 +51,7 @@ def validate_profile(profile):
         raise ValueError("SSH 호스트가 잘못되었습니다.")
     if type(profile["port"]) is not int or not 1 <= profile["port"] <= 65535:
         raise ValueError("SSH 포트가 잘못되었습니다.")
-    if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", profile["host_key_sha256"]):
+    if ("host_key_sha256" in profile or not allow_known_hosts) and not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", profile.get("host_key_sha256","")):
         raise ValueError("OpenSSH SHA256 호스트 키 지문이 필요합니다.")
     directory = profile["repository"]
     if not directory.startswith("/") or directory.startswith("//") or directory == "/" or posixpath.normpath(directory) != directory:
@@ -60,3 +62,18 @@ def validate_profile(profile):
     https_url(profile["health_url"])
     if type(profile["health_status"]) is not int or not 200 <= profile["health_status"] < 300:
         raise ValueError("정상 HTTP 상태는 2xx 범위여야 합니다.")
+
+
+def server_profile(data, alias):
+    """Build the runner view from the saved server, without copying its credentials."""
+    settings = data.get("deployment")
+    if not settings or data.get("protocol") != "SSH":
+        raise ValueError("SSH 서버의 배포 설정을 확인하세요.")
+    host = data["address"]
+    if not valid_host(host):
+        host = urlsplit("//" + host).hostname
+    profile = {**settings, "alias": alias, "host": host, "port": data["port"], "username": data["account"]}
+    validate_profile(profile, allow_known_hosts=True)
+    if not data.get("secret") and not data.get("attachment"):
+        raise ValueError("배포하려면 SSH 비밀번호 또는 개인키를 등록하세요.")
+    return profile

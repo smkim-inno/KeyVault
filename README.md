@@ -23,13 +23,23 @@ KeyVault의 HTTPS 기본 주소(`/`)에서 관리 화면을 연다. 상태 점�
 
 관리자 비밀번호를 잊고 기존 인증 앱을 보유한 경우, 서버 터미널에서 `docker compose run --rm --no-deps admin reset-password`를 실행한다. 새 비밀번호와 아직 쓰지 않은 OTP를 확인하면 모든 로그인 세션을 종료한다.
 
+### 등록한 서버에 배포하기
+
+1. **서버 등록**에서 접속 정보를 입력하고 **배포에 사용**을 체크한다. 기존 서버는 **수정**에서 같은 설정을 열 수 있다. 개발 또는 운영, 서버에 이미 체크아웃한 Git 저장소의 절대 경로, 브랜치, 배포 후 확인할 HTTPS 주소를 입력한다. 저장한 SSH 계정과 비밀번호 또는 첨부한 개인키를 그대로 사용한다. 실행기 계정의 OpenSSH `known_hosts`에 등록되지 않은 서버는 검증한 SSH 호스트 키의 SHA256 지문을 입력한다.
+2. **서버 저장 → 개발 서버에 배포** 또는 **운영 서버에 배포**를 누른다. Windows 실행기에서 대상과 브랜치를 확인하면 Git 갱신, Compose 빌드·재시작, HTTPS 확인을 진행한다. 자동으로 열리지 않으면 **Windows 실행기 열기**를 누른다. 같은 PC에서 발급 후 2분 이내에 연결할 수 있다. 등록한 서버는 이후에도 **수정** 화면에서 바로 배포할 수 있다.
+3. 처음 사용하는 Windows PC에는 데스크톱 실행기를 설치하고 아래의 `runner.toml`에 보관함 HTTPS 주소와 CA를 지정한다. `keyvault enable-browser`를 한 번 실행하면 브라우저 배포 버튼이 연결된다. 웹 버튼은 해당 PC의 기본 개발·운영 대상을 변경하지 않는다. 저장된 환경을 바꾸거나 배포 설정을 해제하면 해당 항목의 이전 서비스 키가 폐기된다.
+
+터미널에서도 등록 완료 화면에서 받은 TXT로 `keyvault deploy dev --connection .\connection.txt`를 실행할 수 있다. 이 항목을 이후의 `keyvault deploy dev` 기본값으로 지정하려면 `keyvault pair dev --connection .\connection.txt`를 한 번 실행한다. 운영용은 `prod`를 사용한다. 실행기는 파일에 지정된 보관함과 저장된 환경이 일치하는지 확인한다.
+
 ### 저장한 항목을 서비스에서 읽기
 
-1. 등록 완료 화면의 **cid 복사**, **skey 복사**, **주소 복사**로 값을 해당 서비스에 설정한다. `skey`는 이때 한 번만 표시한다. 키의 기본 만료는 30일이고 등록 화면에서 변경할 수 있다.
+1. 등록 또는 키 발급 완료 화면의 **접속 정보 TXT 다운로드**로 UTF-8 JSON 파일을 받거나 **cid 복사**, **skey 복사**, **주소 복사**를 사용한다. TXT에는 항목명, 조회 URL, `cid`, `skey`, 만료 시각과 서버의 주소·포트·계정·프로토콜이 들어간다. SSH 비밀번호와 개인키는 보관함에 남는다. TXT만으로 해당 항목을 조회할 수 있으므로 서비스의 비밀 저장소로 전달한다. `skey`는 발급 시 한 번만 제공하며 기본 만료는 30일이다.
 2. 추가 서비스 연결, 분실한 키의 교체, 폐기는 항목의 **키 관리**에서 한다. 이전 버전에서 등록한 항목에 키가 없으면 같은 화면에서 첫 키를 받을 수 있다. **교체할 기존 키**를 선택하면 새 키 발급과 이전 키 폐기가 한 번에 적용된다.
 3. 서비스는 `Authorization: Bearer <cid>.<skey>` 헤더로 HTTPS 요청을 보낸다. 내부 CA를 쓰는 서버는 해당 서비스에서도 루트 공개 인증서를 신뢰하도록 설정한다. `GET /api/v1/secrets`는 허용된 항목의 ID·별칭·이름·유형을, `GET /api/v1/secrets/<ID 또는 별칭>`은 그 항목의 `data`를 반환한다. 일반 비밀값은 `data.secret`, 추가 필드는 `data.extra`, 파일은 `data.filename`과 Base64 형식의 `data.attachment`에 있다. 기존 배포 프로필의 응답은 `data.password`와 SSH 프로필 필드를 사용한다.
 
 서버 항목의 API 유형은 `server`다. `data.address`에는 IP 또는 호스트, `data.port`에는 숫자 포트, `data.protocol`에는 프로토콜 이름, `data.account`에는 계정이 들어 있다. 비밀번호는 `data.secret`, 키 파일은 같은 항목의 `data.filename`과 `data.attachment`에서 읽는다. `keyvault ssh`는 SSH 프로토콜을 사용하는 서버에 연결한다.
+
+관리자가 파일 없이 서비스 키를 전달할 때는 키 발급 요청 `POST /items/<ID>/keys`에 `Accept: application/json`을 지정한다. 로그인 세션과 재인증이 필요하다. `X-CSRF-Token`에는 같은 세션의 화면에서 받은 CSRF 토큰을, 폼에는 `service`와 `operation`(키 관리 폼의 일회용 작업 ID)을 보낸다. 응답은 HTTP 201이며 새 `cid`, `skey`, `api_url`, `api_path`, 만료 시각을 담는다. 서비스 자체에는 발급받은 키와 조회 주소만 전달한다.
 
 다음 예시는 서비스 런타임에서 제한된 항목을 읽는다. `KEYVAULT_URL`은 HTTPS 기본 주소, `KEYVAULT_ITEM`은 발급 화면에 나온 ID 또는 별칭이다.
 

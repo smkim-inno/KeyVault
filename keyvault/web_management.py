@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from urllib.parse import urlencode, urlsplit
 
 import segno
-from flask import g, redirect, render_template, request, send_file, url_for
+from flask import g, jsonify, redirect, render_template, request, send_file, url_for
 
 from .profile import ALIAS, valid_host
 from .web_store import TYPES, WebError
@@ -113,6 +113,18 @@ def server_form(item=None, previous=None):
         else:
             address = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
     data = {"address": address, "port": port, "protocol": protocol, "account": account}
+    if "deployment_form" in form or "use_deployment" in form:
+        data["deployment"] = None
+        if form.get("use_deployment") == "on":
+            data["deployment"] = {
+                "target": form.get("target", ""),
+                "repository": form.get("repository", "").strip(),
+                "branch": form.get("branch", "main").strip(),
+                "health_url": form.get("health_url", "").strip(),
+                "health_status": 200,
+            }
+            if pin := form.get("host_key_sha256", "").strip():
+                data["deployment"]["host_key_sha256"] = pin
     password = form.get("secret", "")
     if len(password) > 131072:
         raise WebError("서버 비밀번호가 너무 깁니다.")
@@ -141,6 +153,7 @@ def server_edit_fields(item, data):
         "account": data.get("account", ""),
         "filename": data.get("filename"),
         "has_password": bool(data.get("secret")),
+        "deployment": data.get("deployment") or {},
     }
 
 
@@ -156,6 +169,7 @@ def management_routes(app, vault, signed_in):
                     428,
                 )
             vault.unlock(g.token, password)
+            g.admin = vault.session(g.token)
 
     @app.context_processor
     def protection():
@@ -180,6 +194,33 @@ def management_routes(app, vault, signed_in):
         except (ValueError, OSError, OverflowError):
             raise WebError("UTC 만료 일시를 입력하거나 무기한을 선택하세요.") from None
 
+    def key_receipt(ident, cid, skey, expires, name, alias, kind, data, title, back, revision):
+        path = "/api/v1/secrets/" + (alias or ident)
+        metadata = {"name": name, "expires": expires}
+        if kind in SERVER_TYPES or kind == "profile":
+            fields = server_edit_fields({"kind": kind}, data)
+            metadata["server"] = {k: fields[k] for k in ("address", "port", "protocol", "account")}
+        settings = data.get("deployment") or {}
+        if settings:
+            metadata["target"] = settings["target"]
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(
+                **metadata, api_url="https://" + request.host + path, api_path=path, cid=cid, skey=skey
+            ), 201
+        return render_template(
+            "once.html",
+            title=title,
+            item_name=name,
+            values=[("cid", cid), ("skey", skey)],
+            call_path=path,
+            expires=expires,
+            back=back,
+            metadata=metadata,
+            launch_item=ident if settings else None,
+            launch_target=settings.get("target"),
+            launch_revision=revision,
+        )
+
     def save_new(values):
         expires = key_expiry()
         fresh()
@@ -193,14 +234,18 @@ def management_routes(app, vault, signed_in):
             )
         except sqlite3.IntegrityError:
             raise WebError("이미 사용 중인 별칭입니다. 보관함에서 등록된 항목을 확인하세요.", 409) from None
-        return render_template(
-            "once.html",
-            title="서버 등록 완료" if values[1] == "server" else "인증정보 등록 완료",
-            item_name=values[0],
-            values=[("cid", cid), ("skey", skey)],
-            call_path="/api/v1/secrets/" + (values[2] or ident),
-            expires=expires,
-            back=url_for("index") + "#item-" + ident,
+        return key_receipt(
+            ident,
+            cid,
+            skey,
+            expires,
+            values[0],
+            values[2],
+            values[1],
+            values[4],
+            "서버 등록 완료" if values[1] == "server" else "인증정보 등록 완료",
+            url_for("index") + "#item-" + ident,
+            1,
         )
 
     @app.route("/servers/new", methods=["GET", "POST"])
@@ -252,13 +297,39 @@ def management_routes(app, vault, signed_in):
                 if "attachment" in remove:
                     remove.add("filename")
                 previous = vault.reveal(g.token, ident)[0] if item["kind"] != "server" else None
-                vault.change_item(
+                values = server_form(item, previous)
+                revision = request.form.get("revision", type=int)
+                replacement = vault.change_item(
                     g.token,
                     ident,
-                    request.form.get("revision", type=int),
-                    values=server_form(item, previous),
+                    revision,
+                    values=values,
                     remove=remove,
                 )
+                settings = values[4].get("deployment")
+                if settings and replacement:
+                    cid, skey, expires = replacement
+                    return key_receipt(
+                        ident,
+                        cid,
+                        skey,
+                        expires,
+                        values[0],
+                        values[2],
+                        values[1],
+                        values[4],
+                        "배포 설정 저장 완료",
+                        url_for("index") + "#item-" + ident,
+                        revision + 1,
+                    )
+                if settings:
+                    return render_template(
+                        "deployment_saved.html",
+                        launch_item=ident,
+                        launch_revision=revision + 1,
+                        launch_target=settings["target"],
+                        name=values[0],
+                    )
                 return redirect(url_for("index") + "#item-" + ident, 303)
         if request.method == "GET":
             return render_template("new.html", item=item)
@@ -295,6 +366,12 @@ def management_routes(app, vault, signed_in):
             vault.change_item(g.token, ident, request.form.get("revision", type=int))
         return redirect(url_for("index"), 303)
 
+    @app.post("/items/<ident>/deploy/<target>")
+    def launch_deploy(ident, target):
+        fresh()
+        code = vault.launch(g.token, ident, request.form.get("revision", type=int), target)
+        return render_template("launch.html", target=target, launch_url=f"keyvault-deploy://{target}/{code}")
+
     @app.route("/items/<ident>/keys", methods=["GET", "POST"])
     def service_keys(ident):
         with vault.transaction() as db:
@@ -307,6 +384,7 @@ def management_routes(app, vault, signed_in):
             vault.revoke_key(g.token, ident, request.form.get("cid", ""))
             return redirect(url_for("service_keys", ident=ident), 303)
         expires = key_expiry()
+        data = vault.reveal(g.token, ident)[0] if item["kind"] in SERVER_TYPES | {"profile"} else {}
         cid, skey = vault.issue_key(
             g.token,
             ident,
@@ -315,15 +393,20 @@ def management_routes(app, vault, signed_in):
             request.form.get("network", "").strip(),
             request.form.get("operation", ""),
             request.form.get("replace") or None,
+            revision=request.form.get("revision", item["revision"], type=int),
         )
-        return render_template(
-            "once.html",
-            title="서비스 키 발급 완료",
-            values=[("cid", cid), ("skey", skey)],
-            call_path="/api/v1/secrets/" + (item["alias"] or ident),
-            expires=expires,
-            item_name=item["name"],
-            back=url_for("service_keys", ident=ident),
+        return key_receipt(
+            ident,
+            cid,
+            skey,
+            expires,
+            item["name"],
+            item["alias"],
+            item["kind"],
+            data,
+            "서비스 키 발급 완료",
+            url_for("service_keys", ident=ident),
+            item["revision"],
         )
 
     @app.get("/audit")

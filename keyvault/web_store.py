@@ -92,6 +92,10 @@ class WebVault(Store):
                     network TEXT, operation TEXT NOT NULL UNIQUE, owner INTEGER NOT NULL DEFAULT 1,
                     CHECK ((item_id IS NULL) <> (profile IS NULL)));
                 CREATE INDEX IF NOT EXISTS service_scope ON service_keys(item_id,profile);
+                CREATE TABLE IF NOT EXISTS deploy_launches (
+                    verifier BLOB PRIMARY KEY, session BLOB NOT NULL REFERENCES web_sessions(token) ON DELETE CASCADE,
+                    item_id TEXT NOT NULL REFERENCES web_items(id) ON DELETE CASCADE, revision INTEGER NOT NULL,
+                    target TEXT NOT NULL, expires INTEGER NOT NULL, peer TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS recovery_codes (verifier BLOB PRIMARY KEY);
                 CREATE TABLE IF NOT EXISTS otp_change (
                     id INTEGER PRIMARY KEY CHECK(id=1), token BLOB NOT NULL, seed BLOB NOT NULL,

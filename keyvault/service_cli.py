@@ -136,6 +136,26 @@ def terminal_input():
             termios.tcsetattr(fd, termios.TCSADRAIN, previous)
 
 
+def ssh_credentials(data):
+    from .deploy import DeploymentError
+
+    password = data.get("password", data.get("secret"))
+    material = None
+    if data.get("attachment"):
+        material = base64.b64decode(data["attachment"], validate=True).decode("utf8")
+    elif password and password.lstrip().startswith("-----BEGIN "):
+        material, password = password, None
+    if material:
+        for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
+            try:
+                key = cls.from_private_key(io.StringIO(material), password=data.get("extra", {}).get("passphrase"))
+                return password, key
+            except (paramiko.SSHException, ValueError):
+                continue
+        raise DeploymentError("ssh", "개인키 형식 또는 암호를 확인하세요.")
+    return password, None
+
+
 def login_ssh(item):
     from .deploy import DeploymentError, PinnedHost
 
@@ -159,22 +179,7 @@ def login_ssh(item):
     if not host or not user:
         raise ValueError
     fingerprint = data.get("host_key_sha256") or extra.get("host_key_sha256")
-    password = data.get("password", data.get("secret"))
-    material = None
-    if data.get("attachment"):
-        material = base64.b64decode(data["attachment"], validate=True).decode("utf8")
-    elif password and password.lstrip().startswith("-----BEGIN "):
-        material, password = password, None
-    pkey = None
-    if material:
-        for cls in (paramiko.Ed25519Key, paramiko.ECDSAKey, paramiko.RSAKey):
-            try:
-                pkey = cls.from_private_key(io.StringIO(material), password=extra.get("passphrase"))
-                break
-            except (paramiko.SSHException, ValueError):
-                continue
-        if pkey is None:
-            raise DeploymentError("ssh", "개인키 형식 또는 암호를 확인하세요.")
+    password, pkey = ssh_credentials(data)
     with paramiko.SSHClient() as client:
         if fingerprint:
             if not re.fullmatch("SHA256:[A-Za-z0-9+/]{43}", fingerprint):

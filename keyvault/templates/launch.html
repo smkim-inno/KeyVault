@@ -1,0 +1,5 @@
+{% extends 'base.html' %}{% block title %}배포 실행{% endblock %}{% block content %}
+<section class="editor"><a href="/" class="back">← 보관함</a><h1>{{ '개발' if target=='dev' else '운영' }} 서버 배포</h1>
+<div class="edit-card"><p>이 PC의 KeyVault 실행기에서 대상과 브랜치를 확인하면 배포가 시작됩니다.</p>
+<a class="primary" href="{{ launch_url }}" data-launch-native>Windows 실행기 열기</a><p>실행기가 자동으로 열리지 않으면 버튼을 누르세요. 이 연결은 최대 2분 동안 한 번 사용할 수 있습니다.</p></div></section>
+{% endblock %}
