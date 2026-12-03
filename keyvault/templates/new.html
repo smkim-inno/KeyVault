@@ -16,7 +16,7 @@
       <label>여러 줄 키<textarea name="multiline" rows="4" spellcheck="false" autocomplete="off"></textarea></label>
     </div></details>
     <details class="options"><summary>유형·계정·주소 등 추가 정보</summary><div class="stack">
-      <div class="pair"><label>유형<select name="kind">{% for key,label in types.items() %}<option value="{{ key }}" {% if (item and item.kind==key) or (not item and key=='custom') %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <div class="pair"><label>유형<select name="kind">{% for key,label in types.items() if key not in ['server','ssh','linux','windows'] or (item and key==item.kind) %}<option value="{{ key }}" {% if (item and item.kind==key) or (not item and key=='custom') %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
         <label>계정<input name="account" maxlength="2048" placeholder="아이디 또는 사용자 이름"></label></div>
       <label>주소<input name="address" maxlength="2048" placeholder="URL 또는 호스트와 포트"></label>
       <div class="pair"><label>API 별칭<input name="alias" maxlength="96" value="{{ (item.alias or '') if item else '' }}"></label>

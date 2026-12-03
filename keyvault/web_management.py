@@ -6,23 +6,25 @@ import secrets
 import sqlite3
 import time
 from datetime import UTC, datetime
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 import segno
 from flask import g, redirect, render_template, request, send_file, url_for
 
-from .profile import ALIAS
+from .profile import ALIAS, valid_host
 from .web_store import TYPES, WebError
 
 COOKIES = {"secure": True, "httponly": True, "samesite": "Strict", "path": "/"}
 CHANGE = "__Host-kv-otp-change"
+SERVER_TYPES = {"server", "ssh", "linux", "windows"}
+PROTOCOL_PORTS = {"SSH": 22, "RDP": 3389, "SFTP": 22, "HTTPS": 443, "HTTP": 80, "FTP": 21, "VNC": 5900}
 
 
 def item_form(edit=False):
     form = request.form
     name, kind = form.get("name", "").strip(), form.get("kind", "")
     alias, tags = form.get("alias", "").strip() or None, form.get("tags", "").strip()
-    if not name or len(name) > 120 or kind not in TYPES or len(tags) > 240:
+    if not name or len(name) > 120 or kind not in TYPES or kind == "server" or len(tags) > 240:
         raise WebError("이름·유형·태그를 확인하세요.")
     if alias and (
         not ALIAS.fullmatch(alias) or re.fullmatch("[0-9a-f]{32}", alias) or alias.startswith("profile-")
@@ -61,6 +63,13 @@ def item_form(edit=False):
         except ValueError:
             raise WebError("추가 필드는 이름과 문자열 값을 가진 JSON 객체로 입력하세요.") from None
         data["extra"] = fields
+    data.update(uploaded_key())
+    if not edit and not any(data.get(k) for k in ("attachment", "secret", "extra")):
+        raise WebError("비밀값, 추가 필드 또는 파일을 등록하세요.")
+    return name, kind, alias, tags, data
+
+
+def uploaded_key():
     f = request.files.get("file")
     if f and f.filename:
         filename = f.filename.replace("\\", "/").split("/")[-1]
@@ -72,10 +81,67 @@ def item_form(edit=False):
             or any(ord(c) < 32 or ord(c) == 127 for c in filename)
         ):
             raise WebError("파일 이름과 크기를 확인하세요 (최대 128 KiB).")
-        data.update(filename=filename, attachment=base64.b64encode(raw).decode())
-    if not edit and not any(data.get(k) for k in ("attachment", "secret", "extra")):
-        raise WebError("비밀값, 추가 필드 또는 파일을 등록하세요.")
-    return name, kind, alias, tags, data
+        return {"filename": filename, "attachment": base64.b64encode(raw).decode()}
+    return {}
+
+
+def server_form(item=None, previous=None):
+    form = request.form
+    name = form.get("name", "").strip()
+    address = form.get("address", "").strip()
+    if address.startswith("[") and address.endswith("]") and ":" in address:
+        address = address[1:-1]
+    protocol = form.get("protocol", "").strip().upper()
+    port = form.get("port", type=int)
+    account = form.get("account", "").strip()
+    if not name or len(name) > 120:
+        raise WebError("서버명을 1~120자로 입력하세요.")
+    if not valid_host(address):
+        raise WebError("주소에는 IP 또는 호스트 이름을 입력하고 포트는 포트 칸에 입력하세요.")
+    if not re.fullmatch(r"[A-Z][A-Z0-9+._-]{0,23}", protocol):
+        raise WebError("프로토콜 이름을 입력하세요. 예: SSH, RDP")
+    if port is None or not 1 <= port <= 65535:
+        raise WebError("포트는 1~65535 사이의 정수로 입력하세요.")
+    if not account or len(account) > 2048:
+        raise WebError("접속 계정을 입력하세요.")
+    kind = item["kind"] if item else "server"
+    if kind != "server":
+        # Older API clients read the port from the address.
+        original = server_edit_fields(item, previous)
+        if (address, port) == (original["address"], original["port"]):
+            address = previous.get("address", "")
+        else:
+            address = f"[{address}]:{port}" if ":" in address else f"{address}:{port}"
+    data = {"address": address, "port": port, "protocol": protocol, "account": account}
+    password = form.get("secret", "")
+    if len(password) > 131072:
+        raise WebError("서버 비밀번호가 너무 깁니다.")
+    if password:
+        data["secret"] = password
+    data.update(uploaded_key())
+    return name, kind, item["alias"] if item else None, item["tags"] if item else "", data
+
+
+def server_edit_fields(item, data):
+    protocol = data.get("protocol") or ("RDP" if item["kind"] == "windows" else "SSH")
+    address = data.get("address", "")
+    port = data.get("port", PROTOCOL_PORTS.get(protocol, ""))
+    if item["kind"] != "server" and address and not valid_host(address):
+        try:
+            parsed = urlsplit("//" + address)
+            if parsed.hostname and not (parsed.path or parsed.username or parsed.query or parsed.fragment):
+                port = parsed.port or port
+                address = parsed.hostname
+        except ValueError:
+            pass  # Show the original value so the administrator can correct it.
+    return {
+        "address": address,
+        "port": port,
+        "protocol": protocol,
+        "account": data.get("account", ""),
+        "filename": data.get("filename"),
+        "has_password": bool(data.get("secret")),
+    }
 
 
 def management_routes(app, vault, signed_in):
@@ -114,11 +180,7 @@ def management_routes(app, vault, signed_in):
         except (ValueError, OSError, OverflowError):
             raise WebError("UTC 만료 일시를 입력하거나 무기한을 선택하세요.") from None
 
-    @app.route("/items/new", methods=["GET", "POST"])
-    def new_item():
-        if request.method == "GET":
-            return render_template("new.html", operation=secrets.token_hex(16))
-        values = item_form()
+    def save_new(values):
         expires = key_expiry()
         fresh()
         try:
@@ -133,13 +195,25 @@ def management_routes(app, vault, signed_in):
             raise WebError("이미 사용 중인 별칭입니다. 보관함에서 등록된 항목을 확인하세요.", 409) from None
         return render_template(
             "once.html",
-            title="인증정보 등록 완료",
+            title="서버 등록 완료" if values[1] == "server" else "인증정보 등록 완료",
             item_name=values[0],
             values=[("cid", cid), ("skey", skey)],
             call_path="/api/v1/secrets/" + (values[2] or ident),
             expires=expires,
             back=url_for("index") + "#item-" + ident,
         )
+
+    @app.route("/servers/new", methods=["GET", "POST"])
+    def new_server():
+        if request.method == "GET":
+            return render_template("server.html", operation=secrets.token_hex(16), protocols=PROTOCOL_PORTS)
+        return save_new(server_form())
+
+    @app.route("/items/new", methods=["GET", "POST"])
+    def new_item():
+        if request.method == "GET":
+            return render_template("new.html", operation=secrets.token_hex(16))
+        return save_new(item_form())
 
     @app.route("/items/<ident>/edit", methods=["GET", "POST"])
     def edit_item(ident):
@@ -157,6 +231,35 @@ def management_routes(app, vault, signed_in):
                 request.form.get("password", ""),
             )
             return redirect(url_for("index"), 303)
+        if item["kind"] in SERVER_TYPES:
+            if request.method == "GET" and item["kind"] != "server" and request.args.get("view") == "details":
+                return render_template("new.html", item=item)
+            if request.method == "POST" and request.form.get("action") == "unlock":
+                fresh()
+                return redirect(url_for("edit_item", ident=ident), 303)
+            if request.method == "GET":
+                if g.admin["unlock_until"] <= int(time.time()):
+                    return render_template("server.html", item=item, locked=True)
+                data, _ = vault.reveal(g.token, ident)
+                return render_template(
+                    "server.html", item=item, fields=server_edit_fields(item, data), protocols=PROTOCOL_PORTS
+                )
+            if item["kind"] == "server" or request.form.get("form") == "server":
+                fresh()
+                remove = set(request.form.getlist("remove"))
+                if not remove <= {"secret", "attachment"}:
+                    raise WebError("삭제할 서버 필드를 확인하세요.")
+                if "attachment" in remove:
+                    remove.add("filename")
+                previous = vault.reveal(g.token, ident)[0] if item["kind"] != "server" else None
+                vault.change_item(
+                    g.token,
+                    ident,
+                    request.form.get("revision", type=int),
+                    values=server_form(item, previous),
+                    remove=remove,
+                )
+                return redirect(url_for("index") + "#item-" + ident, 303)
         if request.method == "GET":
             return render_template("new.html", item=item)
         fresh()

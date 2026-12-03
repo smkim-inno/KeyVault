@@ -30,6 +30,25 @@ document.querySelectorAll("[data-fresh-for]").forEach(label => {
 
 const registration = document.querySelector("[data-register]");
 if (registration) {
+  const confirmation = document.querySelector("[data-confirm-save]");
+  const protocol = registration.elements.protocol;
+  if (protocol) {
+    const ports = new Map([...protocol.list.options].map(option => [option.value, option.dataset.port]));
+    const port = registration.elements.port;
+    let lastDefault = ports.get(protocol.value.toUpperCase());
+    protocol.addEventListener("change", () => {
+      const next = ports.get(protocol.value.trim().toUpperCase());
+      if (next && (!port.value || port.value === lastDefault)) port.value = next;
+      lastDefault = next;
+    });
+  }
+  if (confirmation) {
+    confirmation.querySelector("[data-cancel]").addEventListener("click", () => confirmation.close("cancel"));
+    confirmation.addEventListener("close", () => {
+      if (confirmation.returnValue === "confirm") registration.requestSubmit();
+      confirmation.querySelector("input").value = "";
+    });
+  }
   registration.addEventListener("submit", async event => {
     event.preventDefault();
     const submit = registration.querySelector("button[type=submit], button.primary");
@@ -38,16 +57,33 @@ if (registration) {
     const errorBox = registration.querySelector("[role=alert]");
     errorBox.hidden = true;
     try {
+      const body = new FormData(registration);
+      const password = confirmation?.querySelector("input").value;
+      if (password) body.set("auth_password", password);
       const response = await fetch(registration.action, {
-        method:"POST", body:new FormData(registration), cache:"no-store",
+        method:"POST", body, cache:"no-store",
         headers:{"X-CSRF-Token":registration.elements.csrf.value}
       });
       if (!response.ok) {
-        if (response.status === 428) requirePassword(registration.querySelector("[data-fresh-for]"));
         const json = response.headers.get("Content-Type")?.includes("application/json");
-        errorBox.textContent = json ? (await response.json()).error : "입력값이나 파일 크기를 확인하세요.";
+        const message = json ? (await response.json()).error : "입력값이나 파일 크기를 확인하세요.";
+        if (confirmation && (response.status === 428 || (password && response.status === 403))) {
+          const alert = confirmation.querySelector("[role=alert]");
+          alert.hidden = response.status === 428;
+          alert.textContent = alert.hidden ? "" : message;
+          confirmation.returnValue = "";
+          confirmation.showModal();
+          confirmation.querySelector("input").focus();
+          return;
+        }
+        if (response.status === 428) requirePassword(registration.querySelector("[data-fresh-for]"));
+        errorBox.textContent = message;
         errorBox.hidden = false;
         errorBox.focus();
+        return;
+      }
+      if (registration.elements.revision && response.redirected) {
+        location.assign(response.url);
         return;
       }
       const result = new DOMParser().parseFromString(await response.text(), "text/html");
@@ -87,6 +123,7 @@ if (dialog) {
   const errorBox = document.querySelector("#view-error");
   const copy = document.querySelector("#copy");
   const fileForm = document.querySelector("#download");
+  const manageFile = document.querySelector("#manage-file");
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   let selection = "";
   let generation = 0;
@@ -100,6 +137,8 @@ if (dialog) {
     form.reset();
     fields.replaceChildren();
     revealed.hidden = form.hidden = errorBox.hidden = fileForm.hidden = true;
+    manageFile.hidden = true;
+    manageFile.removeAttribute("href");
     copy.textContent = "비밀값 복사";
   }
   function showError(message) {
@@ -127,7 +166,7 @@ if (dialog) {
       form.hidden = true;
       errorBox.hidden = true;
       fields.replaceChildren();
-      const labels = {address:"주소", account:"계정", secret:"비밀값", notes:"메모", filename:"파일", extra:"추가 필드"};
+      const labels = {address:"주소", port:"포트", protocol:"프로토콜", account:"계정", secret:"비밀값", filename:"첨부 파일", notes:"메모", extra:"추가 필드"};
       for (const [key, label] of Object.entries(labels)) {
         if (!data.fields[key]) continue;
         const dt = document.createElement("dt"), dd = document.createElement("dd");
@@ -139,6 +178,11 @@ if (dialog) {
       copy.hidden = !secret;
       fileForm.hidden = !data.fields.filename;
       fileForm.action = "/items/" + encodeURIComponent(selection) + "/file";
+      const serverRow = document.getElementById("item-" + selection);
+      if (serverRow?.hasAttribute("data-server-item")) {
+        manageFile.href = "/items/" + encodeURIComponent(selection) + "/edit#server-key";
+        manageFile.hidden = false;
+      }
       revealed.hidden = false;
       timer = setTimeout(() => { clear(); form.hidden = false; }, remaining);
     } catch { if (current === generation) showError("연결을 확인하고 다시 시도하세요."); }

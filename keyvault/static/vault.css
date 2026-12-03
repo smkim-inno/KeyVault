@@ -54,6 +54,8 @@ dt{color:var(--muted);font-size:12px;margin:15px 0 5px}dd{margin:0;background:#f
 .copy-action{background:transparent;padding:4px 0;text-align:right}
 .api-call{display:grid;gap:6px;justify-items:start;margin-top:16px}
 .api-call code{overflow-wrap:anywhere;max-width:100%}
+.server-key{border-top:1px solid var(--rule);padding-top:16px;display:grid;gap:8px;min-width:0}
+.server-key input[type=file]{max-width:100%}
 .library table{width:100%;border-collapse:collapse;text-align:left;font-size:14px}
 .library th,.library td{padding:10px 14px;border-bottom:1px solid var(--rule)}
 @media(min-width:701px){.table-head,.item{grid-template-columns:minmax(0,2fr) minmax(90px,1fr) 100px 190px}}

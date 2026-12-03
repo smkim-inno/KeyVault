@@ -3,14 +3,15 @@
 {% block content %}
 <section class="workspace">
   <div class="heading"><h1>인증정보 보관함</h1>
-    <a class="primary" href="/items/new"><b aria-hidden="true">＋</b> 인증정보 등록</a></div>
+    <div class="actions"><a class="secondary" href="/items/new">기타 인증정보 등록</a>
+      <a class="primary" href="{{ url_for('new_server') }}"><b aria-hidden="true">＋</b> 서버 등록</a></div></div>
   <div class="library">
     <div class="library-top"><h2>전체 항목 <span class="count">{{ items|length }}</span></h2>
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="이름 또는 유형 검색" aria-label="이름 또는 유형 검색"></label></div>
     {% if items %}<div class="table-head"><span>이름</span><span>유형</span><span>등록일 (UTC)</span><span></span></div>{% endif %}
     {% for item in items %}
-    <article class="item" id="item-{{ item.id }}" data-name="{{ item.name }}" data-filter="{{ item.alias or '' }} {{ item.tags }}" data-kind="{{ types.get(item.kind, '배포 프로필') }}">
-      <span class="item-name"><span class="item-icon" aria-hidden="true">{{ {'web':'W','api_key':'{}','profile':'>_','database':'DB','env':'$','file':'F'}.get(item.kind,'K') }}</span><strong>{{ item.name }}</strong></span>
+    <article class="item" id="item-{{ item.id }}" data-name="{{ item.name }}" data-filter="{{ item.alias or '' }} {{ item.tags }}" data-kind="{{ types.get(item.kind, '배포 프로필') }}" {% if item.kind in ['server','ssh','linux','windows'] %}data-server-item{% endif %}>
+      <span class="item-name"><span class="item-icon" aria-hidden="true">{{ {'web':'W','api_key':'{}','server':'>_','profile':'>_','database':'DB','env':'$','file':'F'}.get(item.kind,'K') }}</span><strong>{{ item.name }}</strong></span>
       <span class="kind">{{ types.get(item.kind, '배포 프로필') }}</span>
       <time>{{ item.created|registered_date if item.created else '—' }}</time>
       <div class="row-actions"><button class="view" data-open="{{ item.id }}">값 보기</button><a class="view" href="{{ url_for('service_keys',ident=item.id) }}">키 관리</a><a class="view" href="{{ url_for('edit_item',ident=item.id) }}">수정</a></div>
@@ -25,6 +26,7 @@
     <label>로그인 비밀번호<input type="password" name="password" autocomplete="current-password" required maxlength="256"></label>
     <button class="primary">인증하고 열람</button></form>
   <div id="revealed" hidden><dl id="fields"></dl><div class="actions"><button class="secondary" id="copy" type="button">비밀값 복사</button>
-    <form method="post" id="download" hidden><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">파일 다운로드</button></form></div></div>
+    <form method="post" id="download" hidden><input type="hidden" name="csrf" value="{{ csrf }}"><button class="secondary">파일 다운로드</button></form>
+    <a class="secondary" id="manage-file" hidden>키 파일 관리</a></div></div>
 </dialog>
 {% endblock %}

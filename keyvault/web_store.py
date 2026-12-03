@@ -16,7 +16,7 @@ from cryptography.hazmat.primitives.twofactor.totp import TOTP
 
 from .store import Store
 
-TYPES = {"web": "웹 계정", "api_key": "API 키", "ssh": "SSH", "windows": "Windows 서버",
+TYPES = {"server":"서버", "web": "웹 계정", "api_key": "API 키", "ssh": "SSH", "windows": "Windows 서버",
          "linux": "Linux 서버", "database": "데이터베이스", "file": "키 파일",
          "env": "환경변수", "custom": "기타"}
 TOKEN = re.compile(r"[a-zA-Z0-9_-]{43}")

@@ -105,9 +105,10 @@ class CompatibilityTests(unittest.TestCase):
                     channel.send_exit_status(0)
                     channel.close()
 
-        for auth in (
-            {"secret": "fixture-password"},
-            {"attachment": base64.b64encode(pem.getvalue().encode()).decode()},
+        for kind, auth in (
+            ("ssh", {"secret": "fixture-password"}),
+            ("server", {"secret": "fixture-password"}),
+            ("server", {"attachment": base64.b64encode(pem.getvalue().encode()).decode()}),
         ):
             ready = threading.Event()
             with socket.socket() as listener:
@@ -122,12 +123,14 @@ class CompatibilityTests(unittest.TestCase):
                     address=f"127.0.0.1:{listener.getsockname()[1]}",
                     extra={"host_key_sha256": host_key.fingerprint},
                 )
+                if kind == "server":
+                    data.update(protocol="SSH", address="127.0.0.1", port=listener.getsockname()[1])
                 with (
                     patch.object(sys, "stdout", stdout),
                     patch.object(sys.stdin, "isatty", return_value=True),
                     patch("keyvault.service_cli.terminal_input", return_value=nullcontext(lambda: None)),
                 ):
-                    self.assertEqual(login_ssh({"type": "ssh", "data": data}), 0)
+                    self.assertEqual(login_ssh({"type": kind, "data": data}), 0)
                 job.join(5)
                 self.assertEqual(stdout.buffer.getvalue(), b"fixture terminal")
 
@@ -322,6 +325,103 @@ class MvpFlows(unittest.TestCase):
             self.assertAlmostEqual(expires - issued_at, 30 * 86400, delta=2)
         self.assertNotIn(pair[1], self.client.get("/items/" + ident + "/keys").text)
         self.assertNotIn(pair[1].encode(), self.vault.database.read_bytes())
+
+    def test_server_registration_and_attached_key_lifecycle(self):
+        page = self.client.get("/servers/new")
+        operation = re.search(r'name="operation" value="([^"]+)"', page.text)[1]
+        form = {
+            "name": "Fixture server",
+            "address": "2001:db8::11",
+            "protocol": "SSH",
+            "port": "3322",
+            "account": "operator",
+            "secret": "fixture-server-password",
+            "operation": operation,
+        }
+        self.assertEqual(self.post("/servers/new", dict(form, port="65536")).status_code, 400)
+        self.assertEqual(self.post("/servers/new", dict(form, address="box.test:3322")).status_code, 400)
+        self.assertEqual(self.post("/servers/new", form).status_code, 428)
+        issued = self.post("/servers/new", dict(form, auth_password=self.password))
+        self.assertEqual(issued.status_code, 200)
+        ident = re.search(r'href="/#item-([a-f0-9]{32})"', issued.text)[1]
+        pair = tuple(
+            re.search(r"<dt>" + k + r"</dt><dd>([A-Za-z0-9_-]+)</dd>", issued.text)[1]
+            for k in ("cid", "skey")
+        )
+        route = "/items/" + ident
+        edit = self.client.get(route + "/edit")
+        self.assertIn('value="2001:db8::11"', edit.text)
+        self.assertNotIn(form["secret"], edit.text)
+        with self.vault.transaction() as db:
+            db.execute("UPDATE web_sessions SET unlock_until=0")
+        self.assertNotIn(form["address"], self.client.get(route + "/edit").text)
+        self.assertEqual(
+            self.post(route + "/edit", {"action": "unlock", "auth_password": self.password}).status_code, 303
+        )
+        update = dict(form, revision="1", secret="", file=(io.BytesIO(b"fixture-first-key"), "server.pem"))
+        self.assertEqual(self.post(route + "/edit", update).status_code, 303)
+        result = self.api(pair, "/" + ident).json
+        self.assertEqual(result["type"], "server")
+        data = result["data"]
+        self.assertEqual(
+            (data["address"], data["port"], data["protocol"], data["account"], data["secret"]),
+            ("2001:db8::11", 3322, "SSH", "operator", form["secret"]),
+        )
+        self.assertEqual(self.post(route + "/file", {}).data, b"fixture-first-key")
+        self.assertEqual(self.api(self.legacy, "/" + ident).status_code, 404)
+        update.update(revision="2", file=(io.BytesIO(b"fixture-second-key"), "new.pem"))
+        self.assertEqual(self.post(route + "/edit", update).status_code, 303)
+        self.assertEqual(self.post(route + "/file", {}).data, b"fixture-second-key")
+        update.pop("file")
+        update.update(revision="3", remove=["secret", "attachment"])
+        self.assertEqual(self.post(route + "/edit", update).status_code, 303)
+        for field in ("secret", "filename", "attachment"):
+            self.assertNotIn(field, self.api(pair, "/" + ident).json["data"])
+        self.assertEqual(self.post(route + "/file", {}).status_code, 404)
+        self.assertNotIn(b"fixture-second-key", self.vault.database.read_bytes())
+
+    def test_legacy_server_edit_preserves_service_fields(self):
+        created = self.post(
+            "/items/new",
+            {
+                "name": "Old",
+                "kind": "linux",
+                "address": "box.test:2222",
+                "account": "old",
+                "secret": "saved",
+                "extra": '{"CUSTOM":"kept"}',
+                "alias": "old",
+                "tags": "saved-tag",
+                "operation": secrets.token_hex(16),
+                "auth_password": self.password,
+            },
+        )
+        ident = re.search(r'href="/#item-([a-f0-9]{32})"', created.text)[1]
+        route = "/items/" + ident + "/edit"
+        page = self.client.get(route).text
+        self.assertIn('value="2222"', page)
+        self.assertIn('value="box.test"', page)
+        self.assertEqual(
+            self.post(
+                route,
+                {
+                    "form": "server",
+                    "revision": "1",
+                    "name": "Updated",
+                    "address": "box.test",
+                    "protocol": "SSH",
+                    "port": "2222",
+                    "account": "old",
+                    "file": (io.BytesIO(b"fixture"), "old.pem"),
+                },
+            ).status_code,
+            303,
+        )
+        data = self.vault.reveal(self.client.get_cookie(SESSION).value, ident)[0]
+        self.assertEqual(
+            (data["address"], data["secret"], data["extra"]), ("box.test:2222", "saved", {"CUSTOM": "kept"})
+        )
+        self.assertEqual(self.client.get(route + "?view=details").status_code, 200)
 
     def test_recovery_password_and_sessions(self):
         self.unlock()

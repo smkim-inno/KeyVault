@@ -139,15 +139,18 @@ def terminal_input():
 def login_ssh(item):
     from .deploy import DeploymentError, PinnedHost
 
-    if not (sys.stdin.isatty() and sys.stdout.isatty()) or item["type"] not in {
-        "ssh",
-        "linux",
-    }:
-        raise DeploymentError("ssh", "대화형 터미널에서 SSH 또는 Linux 항목을 선택하세요.")
     data = item["data"]
+    if (
+        not (sys.stdin.isatty() and sys.stdout.isatty())
+        or item["type"] not in {"ssh", "linux", "server", "windows"}
+        or data.get("protocol", "RDP" if item["type"] == "windows" else "SSH") != "SSH"
+    ):
+        raise DeploymentError("ssh", "대화형 터미널에서 SSH 프로토콜의 서버를 선택하세요.")
     extra = data.get("extra", {})
     if "host" in data:
         host, port, user = data["host"], data["port"], data["username"]
+    elif item["type"] == "server":
+        host, port, user = data["address"], data["port"], data["account"]
     else:
         parts = urlsplit("//" + data.get("address", ""))
         if parts.path or parts.query or parts.username or parts.fragment:

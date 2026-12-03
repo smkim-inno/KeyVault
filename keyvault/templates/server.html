@@ -1,0 +1,47 @@
+{% extends 'base.html' %}
+{% block title %}서버 {{ '수정' if item else '등록' }}{% endblock %}
+{% block content %}
+<section class="editor">
+  <a class="back" href="/">← 보관함</a><h1>서버 {{ '수정' if item else '등록' }}</h1>
+  {% if locked %}
+  <form method="post" class="edit-card stack">
+    <p>{{ item.name }}의 접속 정보를 열려면 본인 확인이 필요합니다.</p>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="unlock">
+    {% include 'fresh.html' %}<button class="primary">서버 정보 열기</button>
+  </form>
+  {% else %}
+  <form method="post" enctype="multipart/form-data" class="edit-card stack" autocomplete="off" data-register data-server-form>
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="form" value="server">
+    {% if item %}<input type="hidden" name="revision" value="{{ item.revision }}">{% else %}<input type="hidden" name="operation" value="{{ operation }}">{% endif %}
+    <label>서버명<input name="name" maxlength="120" value="{{ item.name if item else '' }}" required autofocus placeholder="예: 개발 서버"></label>
+    <label>주소<input name="address" maxlength="255" value="{{ fields.address if item else '' }}" required spellcheck="false" placeholder="IP 또는 호스트 이름"></label>
+    <div class="pair">
+      <label>프로토콜<input name="protocol" list="server-protocols" value="{{ fields.protocol if item else 'SSH' }}" maxlength="24" required spellcheck="false">
+        <datalist id="server-protocols">{% for protocol,port in protocols.items() %}<option value="{{ protocol }}" data-port="{{ port }}"></option>{% endfor %}</datalist></label>
+      <label>포트<input name="port" type="number" min="1" max="65535" step="1" value="{{ fields.port if item else 22 }}" required></label>
+    </div>
+    <div class="pair"><label>계정<input name="account" value="{{ fields.account if item else '' }}" maxlength="2048" required placeholder="서버 로그인 계정"></label>
+      <label>서버 비밀번호 <small>선택</small><input name="secret" type="password" autocomplete="new-password" placeholder="{{ '변경할 때만 입력' if item and fields.has_password else '비밀번호' }}"></label></div>
+    <div class="server-key" id="server-key">
+      <label>{{ '키 파일 교체' if item and fields.filename else '키 파일 첨부' }} <small>선택 · PEM 등 · 최대 128 KiB</small>
+        <input type="file" name="file"></label>
+      {% if item and fields.filename %}<span>현재 파일 · {{ fields.filename }}</span>
+        <label class="check"><input type="checkbox" name="remove" value="attachment"> 첨부 파일 삭제</label>{% endif %}
+    </div>
+    {% if item and fields.has_password %}<details><summary>저장된 비밀번호 삭제</summary><label class="check"><input type="checkbox" name="remove" value="secret"> 서버 비밀번호 삭제</label></details>{% endif %}
+    <noscript>{% include 'fresh.html' %}</noscript>
+    <p role="alert" class="error" hidden tabindex="-1"></p>
+    <div class="actions end"><a class="secondary" href="/">취소</a><button type="submit" class="primary">{{ '변경 저장' if item else '서버 저장' }}</button></div>
+  </form>
+  <dialog data-confirm-save aria-labelledby="confirm-title"><form method="dialog" class="stack">
+    <h2 id="confirm-title">본인 확인</h2><label>현재 보관함 관리자 비밀번호<input name="confirmation" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <p role="alert" class="error" hidden></p><div class="actions end"><button class="secondary" type="button" data-cancel>취소</button><button class="primary" value="confirm">확인하고 저장</button></div>
+  </form></dialog>
+  {% if item and item.kind != 'server' %}<p><a class="back" href="?view=details">기존 별칭·메모·추가 필드 수정</a></p>{% endif %}
+  {% if item %}<details class="edit-card"><summary>서버 삭제</summary><form method="post" action="{{ url_for('delete_item',ident=item.id) }}" class="stack">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="revision" value="{{ item.revision }}">
+    {% include 'fresh.html' %}<label class="check"><input type="checkbox" name="confirm" value="delete" required> 서버와 첨부 파일, 발급한 키를 함께 삭제합니다.</label><button class="secondary">삭제 확인</button>
+  </form></details>{% endif %}
+  {% endif %}
+</section>
+{% endblock %}

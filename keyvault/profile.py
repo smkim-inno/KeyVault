@@ -8,6 +8,19 @@ TARGETS = ("dev", "prod")
 ALIAS = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,95}")
 
 
+def valid_host(host):
+    if not host or any(c.isspace() or ord(c) < 32 or c in "/\\?#@[]" for c in host):
+        return False
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return bool(host) and len(host) <= 253 and all(
+            re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
+            for label in host.split(".")
+        )
+
+
 def https_url(value):
     if not isinstance(value, str) or not value.isascii() or any(
         ord(char) <= 32 or ord(char) == 127 or char == "\\" for char in value
@@ -32,13 +45,8 @@ def validate_profile(profile):
         raise ValueError("프로필 문자열 값이 잘못되었습니다.")
     if profile["target"] not in TARGETS or not ALIAS.fullmatch(profile["alias"]):
         raise ValueError("대상 또는 별칭이 잘못되었습니다.")
-    host = profile["host"]
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        if len(host) > 253 or not all(re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", label)
-                                      for label in host.split(".")):
-            raise ValueError("SSH 호스트가 잘못되었습니다.") from None
+    if not valid_host(profile["host"]):
+        raise ValueError("SSH 호스트가 잘못되었습니다.")
     if type(profile["port"]) is not int or not 1 <= profile["port"] <= 65535:
         raise ValueError("SSH 포트가 잘못되었습니다.")
     if not re.fullmatch(r"SHA256:[A-Za-z0-9+/]{43}", profile["host_key_sha256"]):

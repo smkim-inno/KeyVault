@@ -64,7 +64,9 @@ class ManagedVault(WebVault):
             for field in remove:
                 data.pop(field, None)
             data.update(changes)
-            if not any(data.get(k) for k in ("secret", "attachment", "extra")):
+            if kind not in ("server", "ssh", "linux", "windows") and not any(
+                data.get(k) for k in ("secret", "attachment", "extra")
+            ):
                 raise WebError("비밀값 또는 파일 한 개 이상이 필요합니다.")
             payload = self._seal(self._cipher(), json.dumps(data, ensure_ascii=False).encode(), aad)
             db.execute(
